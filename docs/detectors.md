@@ -8,6 +8,7 @@ paperconan 跑一组数值取证检测器，把"值得人工复核的位置"找�
 | `sum_constant` / complementary relations | 两列或两类比例严格相加成常数 | 两个百分比列逐行加和为 100 |
 | `small_diff_set` | 两列差值只取少数离散值 | col_b − col_a 只在 2–6 个值里跳 |
 | `partial_constant_offset` | 两列在一段**连续行**里严格相差固定值（整列的情况是 `constant_offset`） | 前 40 行 Lactate = Control − 0.3，其后发散 |
+| `shifted_offset_run` | 两列中起始行不同的连续片段逐项相差固定的非零值 | 第 2 列第 82–241 行等于第 1 列第 18–177 行减去 0.049 |
 | `integer_diff_shared_fraction` | 两列**共享高精度小数尾**、只相差整数（copy-then-shift 指纹） | `178.7615` vs `112.7615`、`169.8687` vs `115.8687` |
 | `round_shift_shared_fraction` | 两列逐行**小数尾完全相同、整数部分只差非零的 10 的整数倍**（B5 的低精度版，2 位小数也能抓） | 两组逐行差 60, −10, −20, 20…全是 10 的倍数、`.34/.58/.86` 尾数全同 |
 | `constant_ratio_row` / `identical_row` | **同一 block 内两行**（不同实验组）在最长连续列段上成精确比值 / 完全相同——针对"条件在行、测量在列"的布局，列向 `detect_relations` 看不到 | `shUSP15-2+shPARP1-2` 行 = 另一条件行 × 1.14 逐列 |
