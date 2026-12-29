@@ -135,6 +135,7 @@ def _is_axis_finding(f: dict) -> bool:
 _LOCAL_RUN_COUNTERPART = {
     ("local_ratio_run", "cols"): "constant_ratio",
     ("local_offset_run", "cols"): "constant_offset",
+    ("shifted_offset_run", "cols"): "constant_offset",
     ("local_ratio_run", "rows"): "constant_ratio_row",
     ("local_offset_run", "rows"): "offset_row_reuse",
 }

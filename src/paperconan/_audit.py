@@ -738,6 +738,9 @@ def benign_reason(f):
         return ("GRIM/GRIMMER assume the statistic is a mean of integer-valued "
                 "items (counts/scores); verify the measure is integer-granular "
                 "before acting")
+    if kind == "shifted_offset_run":
+        return ("a shared trace exported at different start rows with a baseline adjustment "
+                "can give this pattern. Check the two row ranges, axes and Methods")
     if kind in ("local_ratio_run", "local_offset_run"):
         return ("part of a line computed from another — a normalisation, a unit conversion or a "
                 "shared control applied to some positions only — has this same shape; check whether "
@@ -4401,7 +4404,116 @@ _LOCAL_RUN_MAX_EXAMPLE_POSITIONS = 64
 # The kinds this pass emits. The pass adds to a block's findings, so the two output gates that
 # count findings treat these as the later arrivals: `_cap_block_findings` drops them first among
 # findings of one severity, and `_demote_dense_relations` does not let them vote a sheet dense.
-_LOCAL_RUN_KINDS = frozenset({"local_ratio_run", "local_offset_run"})
+_LOCAL_RUN_KINDS = frozenset({"local_ratio_run", "local_offset_run", "shifted_offset_run"})
+
+
+# A seed is a sequence of rises, falls and ties. Balanced ternary fits 32 steps
+# in int64. Directions shortlist alignments; the values decide the finding.
+_SHIFT_STEPS = 32
+_SHIFT_WEIGHTS = 3 ** np.arange(_SHIFT_STEPS, dtype=np.int64)
+_SHIFT_MAX_CELLS = int(os.environ.get("PAPERCONAN_SHIFT_MAX_CELLS", "1000000"))
+_SHIFT_BUDGET = int(os.environ.get("PAPERCONAN_SHIFT_BUDGET", "4000000"))
+
+
+def _shift_seeds(data):
+    """Yield pairs of (column, row) starts. Ignore common, repetitive shapes."""
+    height, width = data.shape
+    keys = np.zeros((width, height - _SHIFT_STEPS), dtype=np.int64)
+    for col, x in enumerate(data.T):
+        steps = (x[1:] > x[:-1]).astype(np.int8) - (x[1:] < x[:-1])
+        windows = np.lib.stride_tricks.sliding_window_view(steps, _SHIFT_STEPS)
+        active = ((windows.min(axis=1) < 0) & (windows.max(axis=1) > 0)
+                  & (np.count_nonzero(windows, axis=1) >= _SHIFT_STEPS // 2))
+        keys[col] = np.where(active, np.correlate(steps, _SHIFT_WEIGHTS), 0)
+
+    # Stable sort of column-major starts fixes pair order and tie breaking.
+    keys = keys.ravel()
+    order = keys.argsort(kind="stable")
+    values = keys[order]
+    edges = np.r_[0, np.flatnonzero(np.diff(values)) + 1, len(values)]
+    counts = np.diff(edges)
+    for k in np.flatnonzero((counts >= 2) & (counts <= 4)):
+        if values[edges[k]] == 0:
+            continue
+        starts = order[edges[k]:edges[k + 1]]
+        for i, p in enumerate(starts):
+            ca, ra = divmod(int(p), height - _SHIFT_STEPS)
+            for q in starts[i + 1:]:
+                cb, rb = divmod(int(q), height - _SHIFT_STEPS)
+                if ca != cb and ra != rb:
+                    yield ca, ra, cb, rb
+
+
+def detect_shifted_offset_runs(sheet, r0, r1, c0, c1, header, coverage=None):
+    """Longest verified nonzero-offset stretch per column pair at a nonzero row lag."""
+    data = sheet.numeric[r0:r1, c0:c1]
+    height, width = data.shape
+    if height <= _SHIFT_STEPS + 1 or width < 2:
+        return []
+
+    def capped():
+        _note_detector_cap(coverage, "detect_shifted_offset_runs", "detector_compute_budget_limit")
+
+    if data.size > _SHIFT_MAX_CELLS:
+        capped()
+        return []
+
+    best = {}
+    covered = defaultdict(list)
+    budget = _SHIFT_BUDGET
+    eps = 16 * sys.float_info.epsilon
+    for ca, ra, cb, rb in _shift_seeds(data):
+        lag = rb - ra
+        # A shorter run can have many seeds too. Remember it even after a longer
+        # alignment wins this pair, or its rediscovery can exhaust the budget.
+        if any(lo <= ra and ra + _SHIFT_STEPS < hi for lo, hi in covered.get((ca, cb, lag), ())):
+            continue
+        a, b = data[:, ca], data[:, cb]
+        offset = float(b[rb]) - float(a[ra])
+        if not math.isfinite(offset) or abs(offset) <= eps * max(abs(a[ra]), abs(b[rb])):
+            continue
+
+        def matches(i):
+            # Compare to a fixed offset, not the previous pair (which permits drift).
+            x, y = float(a[i]), float(b[i + lag])
+            return (math.isfinite(x) and math.isfinite(y)
+                    and abs((y - x) - offset) <= eps * max(abs(x), abs(y), abs(offset)))
+
+        if budget < _SHIFT_STEPS:
+            capped()
+            break
+        budget -= _SHIFT_STEPS
+        if not all(matches(i) for i in range(ra + 1, ra + _SHIFT_STEPS + 1)):
+            continue
+        lo, hi = ra, ra + _SHIFT_STEPS + 1
+        while budget and lo > max(0, -lag) and matches(lo - 1):
+            lo -= 1
+            budget -= 1
+        while budget and hi < min(height, height - lag) and matches(hi):
+            hi += 1
+            budget -= 1
+        if not budget:
+            capped()
+            break
+        covered[ca, cb, lag].append((lo, hi))
+        prior = best.get((ca, cb))
+        if not prior or hi - lo > prior[1] - prior[0]:
+            best[ca, cb] = lo, hi, lag, offset
+
+    findings = []
+    for (ca, cb), (lo, hi, lag, offset) in sorted(best.items()):
+        ia, ib = c0 + ca, c0 + cb
+        start, end = r0 + lo + 1, r0 + hi
+        findings.append(dict(
+            kind="shifted_offset_run", orientation="cols", severity="high",
+            col_a=header[ca], col_b=header[cb], col_a_idx=ia, col_b_idx=ib,
+            rows_a=[start, end], rows_b=[start + lag, end + lag],
+            row_shift=lag, offset=offset, n=hi - lo, run_length=hi - lo,
+            col_a_sample=_sample(data[lo:hi, ca]), col_b_sample=_sample(data[lo + lag:hi + lag, cb]),
+            example_cells=[[start, ia + 1], [start + lag, ib + 1], [end, ia + 1], [end + lag, ib + 1]],
+            rule=(f"col[{ib}] rows {start + lag}-{end + lag} = "
+                  f"col[{ia}] rows {start}-{end} {offset:+.12g}")))
+    return findings
 
 
 def _effective_line_quantums(values):
@@ -7325,6 +7437,9 @@ def scan_dir(in_dir, out_dir, *, write_md=False, write_html=True, paper=None,
                 local = detect_local_pair_runs(sheet, r0, r1, c0, c1, header, already=already,
                                                coverage=coverage, skip_columns=bool(wide), panels=panels)
                 rel = rel + [f for f in local if f["orientation"] == "cols"]
+                # Compare within panels, not across the synthetic whole-sheet extent.
+                if not wide and not panels:
+                    rel += detect_shifted_offset_runs(sheet, r0, r1, c0, c1, header, coverage=coverage)
                 rr = rr + [f for f in local if f["orientation"] == "rows"]
                 wc = detect_within_column_patterns(sheet, r0, r1, c0, c1, header)
                 wc = wc + detect_dispersed_repeats(sheet, r0, r1, c0, c1, header)
