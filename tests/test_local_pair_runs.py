@@ -1339,9 +1339,9 @@ def test_the_same_block_within_the_width_limit_reports_the_stretch(tmp_path):
     assert len(_found(_scan(tmp_path, _three_columns_with_a_stretch()), "relations", "local_ratio_run")) == 1
 
 
-# The gates are tested against the two names as written, not against `_LOCAL_RUN_KINDS`: a test
+# The gates are tested against the names as written, not against `_LOCAL_RUN_KINDS`: a test
 # reading its kinds from the constant would test only the kinds the constant already holds.
-_BOTH_LOCAL_KINDS = ["local_ratio_run", "local_offset_run"]
+_EXPECTED_LOCAL_KINDS = ["local_ratio_run", "local_offset_run", "shifted_offset_run"]
 
 
 def test_the_gates_know_every_kind_the_detector_emits():
@@ -1352,10 +1352,13 @@ def test_the_gates_know_every_kind_the_detector_emits():
     for b in (ratio, offset):
         sheet, header = _block([A10, b])
         emitted |= {f["kind"] for f in detect_local_pair_runs(sheet, 1, 11, 0, 2, header)}
-    assert emitted == set(_BOTH_LOCAL_KINDS) == audit_module._LOCAL_RUN_KINDS
+    trace = np.random.default_rng(17).random(64)
+    sheet, header = _block([trace, np.roll(trace, 8) + 0.25])
+    emitted |= {f["kind"] for f in audit_module.detect_shifted_offset_runs(sheet, 1, 65, 0, 2, header)}
+    assert emitted == set(_EXPECTED_LOCAL_KINDS) == audit_module._LOCAL_RUN_KINDS
 
 
-@pytest.mark.parametrize("kind", _BOTH_LOCAL_KINDS)
+@pytest.mark.parametrize("kind", _EXPECTED_LOCAL_KINDS)
 def test_over_the_block_cap_a_local_run_gives_way_to_other_findings_of_its_severity(kind):
     import paperconan._audit as audit_module
     local = [dict(kind=kind, severity="high") for _ in range(5)]
@@ -1368,7 +1371,7 @@ def test_over_the_block_cap_a_local_run_gives_way_to_other_findings_of_its_sever
     assert [f["kind"] for f in groups["relations"]] == [kind] * 2 + ["constant_ratio"]
 
 
-@pytest.mark.parametrize("kind", _BOTH_LOCAL_KINDS)
+@pytest.mark.parametrize("kind", _EXPECTED_LOCAL_KINDS)
 def test_a_local_run_does_not_vote_a_sheet_dense(kind):
     import paperconan._audit as audit_module
     n = audit_module._COLUMN_PAIR_MIN_ROWS + 20
@@ -1379,7 +1382,7 @@ def test_a_local_run_does_not_vote_a_sheet_dense(kind):
     assert local["severity"] == "low" and local["dense_block"]   # it carries the crowding it adds
 
 
-@pytest.mark.parametrize("kind", _BOTH_LOCAL_KINDS)
+@pytest.mark.parametrize("kind", _EXPECTED_LOCAL_KINDS)
 def test_a_sheet_dense_without_its_local_runs_demotes_them_too(kind):
     import paperconan._audit as audit_module
     n = audit_module._COLUMN_PAIR_MIN_ROWS + 20
@@ -1389,7 +1392,7 @@ def test_a_sheet_dense_without_its_local_runs_demotes_them_too(kind):
     assert {f["severity"] for f in whole + [local]} == {"low"}
 
 
-@pytest.mark.parametrize("kind", _BOTH_LOCAL_KINDS)
+@pytest.mark.parametrize("kind", _EXPECTED_LOCAL_KINDS)
 def test_local_runs_do_not_crowd_the_short_relations_into_low(kind):
     import paperconan._audit as audit_module
     cap, floor = audit_module.RELATION_FLOOD_CAP, audit_module._COLUMN_PAIR_MIN_ROWS
@@ -1408,6 +1411,7 @@ _WEIGHTS = [21.3, 22.8, 20.9, 23.4, 19.7, 24.1]
 
 @pytest.mark.parametrize("kind, counterpart, col_a, col_b, col_b_sample", [
     ("local_ratio_run", "constant_ratio", "Body weight (g)", "Body weight (kg)", [x / 1000 for x in _WEIGHTS]),
+    ("shifted_offset_run", "constant_offset", "Ct target", "ddCt", [round(x - 18.2, 3) for x in _WEIGHTS]),
     ("local_offset_run", "constant_offset", "Ct target", "ddCt", [round(x - 18.2, 3) for x in _WEIGHTS]),
     # decided differently for `identical_column`, so a wrong counterpart for the offset shows
     ("local_offset_run", "constant_offset", "Mean WT", "Mean KO", [round(x + 2.4, 3) for x in _WEIGHTS]),
@@ -1426,6 +1430,7 @@ def test_a_column_stretch_is_routed_like_its_whole_column_counterpart(kind, coun
 @pytest.mark.parametrize("kind, orientation, counterpart", [
     ("local_ratio_run", "cols", "constant_ratio"),
     ("local_offset_run", "cols", "constant_offset"),
+    ("shifted_offset_run", "cols", "constant_offset"),
     ("local_ratio_run", "rows", "constant_ratio_row"),
     ("local_offset_run", "rows", "offset_row_reuse"),
 ])
@@ -1451,7 +1456,11 @@ def test_the_counterpart_table_and_the_benign_reason_cover_every_kind_the_detect
     import paperconan._audit as audit_module
     from paperconan._profiles import _LOCAL_RUN_COUNTERPART
     assert {k for k, _ in _LOCAL_RUN_COUNTERPART} == audit_module._LOCAL_RUN_KINDS
-    assert {o for _, o in _LOCAL_RUN_COUNTERPART} == {"cols", "rows"} and len(_LOCAL_RUN_COUNTERPART) == 4
+    assert set(_LOCAL_RUN_COUNTERPART) == {
+        ("local_ratio_run", "cols"), ("local_ratio_run", "rows"),
+        ("local_offset_run", "cols"), ("local_offset_run", "rows"),
+        ("shifted_offset_run", "cols"),
+    }
     assert all(audit_module.benign_reason(dict(kind=k)) for k in audit_module._LOCAL_RUN_KINDS)
 
 
