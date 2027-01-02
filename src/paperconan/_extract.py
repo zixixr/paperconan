@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 
-from ._audit import _coerce_cell
+from ._sheet import _coerce_cell
 
 
 def tables_to_sheets(stem, labeled_tables):
@@ -34,7 +34,7 @@ def tables_to_sheets(stem, labeled_tables):
     for CSV input; ragged rows are padded to the widest row. Tables with no
     content at all are dropped.
     """
-    from ._audit import _MAX_CELLS
+    from .io import _MAX_CELLS
     remaining = _MAX_CELLS
     sheets = {}
     for label, table in labeled_tables:

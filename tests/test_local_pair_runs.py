@@ -519,15 +519,15 @@ def test_a_stretch_whose_outside_barely_departs_is_not_reported():
 
 
 def test_a_formula_cached_cell_cannot_carry_the_score(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _precision
     a = [21.3, 22.8, 20.9, 23.4, 22.1, 21.7, 24.0, 22.6, 20.5, 23.1]
     b = [round(x + 3.0, 1) for x in a[:8]] + [22.0, 25.9]
     plain = _best(a, b)[2]
     a[3] += 1e-9          # one cell on each side stored at full float precision
     b[3] += 1e-9
-    cap = audit_module._SHORT_ROW_MAX_QUANTUM_RATIO
+    cap = _precision._SHORT_ROW_MAX_QUANTUM_RATIO
     assert _best(a, b)[2] - plain <= math.log2(cap) + 1e-6
-    monkeypatch.setattr(audit_module, "_SHORT_ROW_MAX_QUANTUM_RATIO", 1e12)
+    monkeypatch.setattr(_precision, "_SHORT_ROW_MAX_QUANTUM_RATIO", 1e12)
     assert _best(a, b)[2] - plain > math.log2(cap) + 1      # the cap is what bounds it
 
 
@@ -655,12 +655,12 @@ def test_a_groups_bits_score_only_its_informative_cells():
 
 
 def test_a_pair_that_cannot_pay_for_its_runs_is_abandoned_before_grouping(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
 
     def grouped(*args, **kwargs):
         raise AssertionError("grouped before paying for the runs")
 
-    monkeypatch.setattr(audit_module, "_group_constant_runs", grouped)
+    monkeypatch.setattr(_local_runs, "_group_constant_runs", grouped)
     a, b = _arr(A10), _arr([round(x * 1.137, 3) for x in A10[:6]] + [11.9, 9.1, 18.7, 6.2])
     budget = [len(A10) - 1]
     assert _best_local_group(a, b, _effective_line_quantums(a), _effective_line_quantums(b), 4, budget) is None
@@ -1037,13 +1037,13 @@ def test_on_the_whole_sheet_a_panel_leaves_out_exactly_its_own_rows():
 
 
 def test_on_the_whole_sheet_a_pair_with_nothing_left_costs_nothing(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     first = [round(x * 1.137, 3) for x in A10]
     c = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
     d = [12.6, 5.2, 18.4, 9.9, 14.1, 6.6, 11.3, 16.8, 7.4, 13.5]
     rows = [["Group A", "Group B"]] + [[x, y] for x, y in zip(A10, first)] + [[None, None]] + [[x, y] for x, y in zip(c, d)]
     sheet = Sheet.from_rows(rows)
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 5)       # less than one scan of the extent
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 5)       # less than one scan of the extent
     cov = _Coverage()
     found = detect_local_pair_runs(sheet, 1, 22, 0, 2, ["Group A", "Group B"], coverage=cov,
                                    panels=[(1, 11, 0, 2), (12, 22, 0, 2)])
@@ -1056,15 +1056,15 @@ def test_on_the_whole_sheet_a_pair_with_nothing_left_costs_nothing(monkeypatch):
     a_line, e_line = sheet.numeric[1:22, 0].astype(float), sheet.numeric[1:22, 2].astype(float)
     spent = [10 ** 9]
     _best_local_group(a_line, e_line, _effective_line_quantums(a_line), _effective_line_quantums(e_line), 1, spent)
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 21 + (10 ** 9 - spent[0]))
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 21 + (10 ** 9 - spent[0]))
     found = detect_local_pair_runs(sheet, 1, 22, 0, 3, ["Group A", "Group B", "Group E"],
                                    panels=[(1, 11, 0, 2), (12, 22, 0, 2), (1, 22, 2, 3)])
     assert [(f["col_a_idx"], f["col_b_idx"]) for f in found] == [(0, 2)]
 
 
 def test_a_pair_whose_lines_never_meet_costs_nothing(monkeypatch):
-    import paperconan._audit as audit_module
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 5)
+    from paperconan import _local_runs
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 5)
     c = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
     # each line usable on its own, but never with a value where the other has one
     rows = [["Group A", "Group B"]] + [[x, None] for x in A10[:5]] + [[None, y] for y in c[:5]]
@@ -1090,7 +1090,7 @@ def test_a_pair_whose_lines_never_meet_costs_nothing(monkeypatch):
     a_line, e_line = sheet.numeric[1:11, 0].astype(float), sheet.numeric[1:11, 2].astype(float)
     spent = [10 ** 9]
     _best_local_group(a_line, e_line, _effective_line_quantums(a_line), _effective_line_quantums(e_line), 1, spent)
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 10 + (10 ** 9 - spent[0]))
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 10 + (10 ** 9 - spent[0]))
     found = detect_local_pair_runs(sheet, 1, 11, 0, 3, ["Group A", "Group B", "Group E"])
     assert [(f["col_a_idx"], f["col_b_idx"]) for f in found] == [(0, 2)]
 
@@ -1104,7 +1104,7 @@ def test_four_cells_with_both_values_can_hold_a_stretch_and_its_outside():
 
 
 def test_on_the_whole_sheet_a_pair_left_with_a_grid_costs_nothing(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     # three one-column panels above a full-width one: over the rows left, the first column is a
     # dilution series again, so its pairs are skipped before they are charged and the last pair,
     # holding a stretch, gets a budget of exactly its own cost
@@ -1119,15 +1119,15 @@ def test_on_the_whole_sheet_a_pair_left_with_a_grid_costs_nothing(monkeypatch):
     y_line = np.array(y + [math.nan] * 11)
     spent = [10 ** 9]
     _best_local_group(x_line, y_line, _effective_line_quantums(x_line), _effective_line_quantums(y_line), 1, spent)
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 21 + (10 ** 9 - spent[0]))
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 21 + (10 ** 9 - spent[0]))
     panels = [(1, 11, 0, 1), (1, 11, 1, 2), (1, 11, 2, 3), (12, 22, 0, 3)]
     found = detect_local_pair_runs(sheet, 1, 22, 0, 3, ["Dose", "Group X", "Group Y"], panels=panels)
     assert [(f["col_a_idx"], f["col_b_idx"]) for f in found] == [(1, 2)]
 
 
 def test_a_block_taller_than_the_row_limit_is_compared_by_columns_only(monkeypatch):
-    import paperconan._audit as audit_module
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_MAX_ROWS", 5)
+    from paperconan import _local_runs
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_MAX_ROWS", 5)
     b = [round(x * 1.137, 3) for x in A10[:6]] + [11.9, 9.1, 18.7, 6.2]
     c = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
     sheet, header = _block([A10, b, c, c[::-1]])            # rows of four cells could be compared
@@ -1145,18 +1145,18 @@ def test_a_block_taller_than_the_row_limit_is_compared_by_columns_only(monkeypat
 
 
 def test_a_block_exactly_at_the_row_limit_is_compared_by_rows(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     sheet, r0, r1, c0, c1, labels = _row_pair_away_from_the_corner()
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_MAX_ROWS", r1 - r0)
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_MAX_ROWS", r1 - r0)
     assert len(detect_local_pair_runs(sheet, r0, r1, c0, c1, labels)) == 1
 
 
 def test_a_pair_already_reported_costs_nothing(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     b = [round(x * 1.137, 3) for x in A10[:6]] + [11.9, 9.1, 18.7, 6.2]
     c = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
     sheet, header = _block([c, A10, b])
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 20)     # the one compared pair: its scan and its run
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 20)     # the one compared pair: its scan and its run
     cov = _Coverage()
     found = detect_local_pair_runs(sheet, 1, 11, 0, 3, header, already={("cols", 0, 1), ("cols", 0, 2)}, coverage=cov)
     assert len(found) == 1 and not cov.calls
@@ -1187,43 +1187,43 @@ class _Coverage:
 
 
 def test_an_exhausted_budget_is_recorded(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     b = [round(x * 1.137, 3) for x in A10[:6]] + [11.9, 9.1, 18.7, 6.2]
     sheet, header = _block([A10, b])
     for budget in (5, 15):          # the scan cannot be paid for; the scan can, its one run cannot
-        monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", budget)
+        monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", budget)
         cov = _Coverage()
         assert detect_local_pair_runs(sheet, 1, 11, 0, 2, header, coverage=cov) == []
         assert cov.calls and cov.calls[0][1]["detector"] == "detect_local_pair_runs"
 
 
 def test_the_run_work_of_a_pair_is_charged_to_the_blocks_budget(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     b = [round(x * 1.137, 3) for x in A10[:6]] + [11.9, 9.1, 18.7, 6.2]
     c = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
     sheet, header = _block([A10, b, c])
     # three column pairs pay 10 each for the scan; the first pair's one run pays 10 more
     for budget, exhausted in ((41, False), (31, True)):
-        monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", budget)
+        monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", budget)
         cov = _Coverage()
         assert len(detect_local_pair_runs(sheet, 1, 11, 0, 3, header, coverage=cov)) == 1
         assert bool(cov.calls) is exhausted
 
 
 def test_a_pair_that_spends_the_budget_exactly_keeps_its_finding(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     b = [round(x * 1.137, 3) for x in A10[:6]] + [11.9, 9.1, 18.7, 6.2]
     sheet, header = _block([A10, b])
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 20)     # 10 for the scan, 10 for its one run
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 20)     # 10 for the scan, 10 for its one run
     cov = _Coverage()
     assert len(detect_local_pair_runs(sheet, 1, 11, 0, 2, header, coverage=cov)) == 1 and not cov.calls
 
 
 def test_a_pair_whose_scan_spends_the_budget_exactly_is_scanned(monkeypatch):
-    import paperconan._audit as audit_module
+    from paperconan import _local_runs
     c = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
     sheet, header = _block([A10, c])
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_BUDGET", 10)     # the scan, and no run to pay for
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_BUDGET", 10)     # the scan, and no run to pay for
     cov = _Coverage()
     assert detect_local_pair_runs(sheet, 1, 11, 0, 2, header, coverage=cov) == [] and not cov.calls
 
@@ -1315,8 +1315,8 @@ def test_a_stretch_across_side_by_side_panels_is_found_on_the_whole_sheet(tmp_pa
 
 
 def test_a_row_arm_skipped_for_height_reaches_the_scan_coverage(tmp_path, monkeypatch):
-    import paperconan._audit as audit_module
-    monkeypatch.setattr(audit_module, "_LOCAL_RUN_MAX_ROWS", 5)
+    from paperconan import _local_runs
+    monkeypatch.setattr(_local_runs, "_LOCAL_RUN_MAX_ROWS", 5)
     m = _drawn(7, (10, 5))
     scan = _scan(tmp_path, [[f"C{j}" for j in range(5)], *[[f"{v:.3f}" for v in r] for r in m]])
     named = [(i.get("detector"), i["reason"]) for i in scan["coverage"]["limitations"]]
@@ -1542,8 +1542,8 @@ def test_over_the_block_cap_a_row_stretch_gives_way_too():
 
 
 def test_with_no_whole_sheet_pass_no_block_is_taken_for_the_extent(tmp_path, monkeypatch):
-    import paperconan._audit as audit_module
-    monkeypatch.setattr(audit_module, "_WHOLE_SHEET_MAX_ROWS", 0)
+    from paperconan import io
+    monkeypatch.setattr(io, "_WHOLE_SHEET_MAX_ROWS", 0)
     a = A10 + [10.051, 12.884, 9.447, 13.103, 11.774]
     b = [round(x * 1.137, 3) for x in a[:6]] + [11.9, 9.1, 18.7, 6.2, 14.4, 8.8, 12.1, 16.3, 7.9]
     x = [3.3, 17.1, 6.4, 12.2, 8.8, 15.5, 4.1, 19.6, 10.3, 7.7]
@@ -1571,9 +1571,9 @@ def test_the_rule_names_the_constant_and_the_stretch_only():
 
 
 def test_a_panel_cuts_a_piece_only_from_the_lines_it_holds(monkeypatch):
-    import paperconan._audit as audit_module
-    calls, real = [], audit_module._panelled_line_quantums
-    monkeypatch.setattr(audit_module, "_panelled_line_quantums",
+    from paperconan import _local_runs
+    calls, real = [], _local_runs._panelled_line_quantums
+    monkeypatch.setattr(_local_runs, "_panelled_line_quantums",
                         lambda values, pieces: calls.append(pieces) or real(values, pieces))
     sheet, header = _block([A10, _C, _D])
     detect_local_pair_runs(sheet, 1, 11, 0, 3, header, panels=[(1, 6, 0, 1)])   # holds column 0 only

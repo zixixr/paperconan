@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from paperconan import _audit as A
+from paperconan import _local_runs as A
 
 
 def _fixed_holdout(model, compared, excluded):

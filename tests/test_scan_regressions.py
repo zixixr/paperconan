@@ -5,7 +5,7 @@ import zipfile
 import numpy as np
 import pytest
 
-from paperconan import _audit as audit
+from paperconan import _audit as audit, io as table_io
 from paperconan._extract import tables_to_sheets
 from paperconan._html import _render_cross_sheet_examples
 from paperconan._sheet import Sheet
@@ -60,7 +60,7 @@ def test_docx_anchor(tmp_path):
 
 
 def test_document_budget_counts_padding_and_prior_tables(monkeypatch):
-    monkeypatch.setattr(audit, "_MAX_CELLS", 5)
+    monkeypatch.setattr(table_io, "_MAX_CELLS", 5)
     tables = [("a", [["1", "2"]]), ("b", [["3"], ["4", "5"]])]
     assert tables_to_sheets("d", tables) == {"d!a": [[1, 2]], "d!b": None}
 

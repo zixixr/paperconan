@@ -22,7 +22,7 @@ import numpy as np
 
 import pytest
 
-from paperconan import _audit
+from paperconan import _audit, collisions
 from paperconan._audit import detect_short_row_reuse
 from paperconan._sheet import Sheet
 
@@ -344,14 +344,14 @@ def test_the_column_floor_is_read_on_every_arm_when_raised(arm, monkeypatch) -> 
         target[3] = _COMMON_OFFSET
 
     sheet = _pair_sheet(source, target, len(source))
-    monkeypatch.setattr(_audit, "_SHORT_ROW_MIN_COLS", 3)
+    monkeypatch.setattr(collisions, "_SHORT_ROW_MIN_COLS", 3)
     before = [f for f in _findings(sheet)
               if {f["row_a"], f["row_b"]} == {"copy a", "copy b"}]
 
     assert [f["run_length"] for f in before] == [3], (
         arm, [(f["kind"], f["run_length"]) for f in before])
 
-    monkeypatch.setattr(_audit, "_SHORT_ROW_MIN_COLS", 4)
+    monkeypatch.setattr(collisions, "_SHORT_ROW_MIN_COLS", 4)
     after = [f for f in _findings(sheet)
              if {f["row_a"], f["row_b"]} == {"copy a", "copy b"}]
 

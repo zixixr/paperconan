@@ -131,8 +131,8 @@ def _reasons(scan):
 
 def test_an_exhausted_row_relation_budget_reaches_coverage(tmp_path, monkeypatch):
     """Previously printed "coverage bounded" to stderr and nowhere else."""
-    import paperconan._audit as audit
-    monkeypatch.setattr(audit, "_ROW_REL_BUDGET", 1)
+    from paperconan import detectors
+    monkeypatch.setattr(detectors, "_ROW_REL_BUDGET", 1)
 
     _panel(tmp_path / "d" / "p.csv")
     scan = scan_dir(str(tmp_path / "d"), str(tmp_path / "out"), write_html=False)
@@ -416,11 +416,11 @@ def test_a_spent_budget_is_not_reported_as_a_result_cap(detector, budget_const,
     never approached. Saying the wrong thing is worse than saying nothing, and
     this was a regression: checking at function exit never did it.
     """
-    import paperconan._audit as audit
-    monkeypatch.setattr(audit, budget_const, 1)
+    from paperconan import collisions
+    monkeypatch.setattr(collisions, budget_const, 1)
 
     coverage = ScanCoverage(files_discovered=1)
-    found = getattr(audit, detector)(_two_sheets(), profile="review",
+    found = getattr(collisions, detector)(_two_sheets(), profile="review",
                                      max_findings=10**6, coverage=coverage)
 
     reasons = [i["reason"] for i in coverage.to_dict()["limitations"]]
@@ -438,11 +438,11 @@ def test_a_spent_budget_is_not_reported_as_a_result_cap(detector, budget_const,
 def test_each_detector_reports_its_own_exhausted_budget(detector, budget_const,
                                                         reason, monkeypatch):
     """Pins the budget wiring itself — untestable while these were literals."""
-    import paperconan._audit as audit
-    monkeypatch.setattr(audit, budget_const, 1)
+    from paperconan import collisions
+    monkeypatch.setattr(collisions, budget_const, 1)
 
     coverage = ScanCoverage(files_discovered=1)
-    getattr(audit, detector)(_two_sheets(), profile="review", coverage=coverage)
+    getattr(collisions, detector)(_two_sheets(), profile="review", coverage=coverage)
 
     named = [(i.get("detector"), i["reason"]) for i in coverage.to_dict()["limitations"]]
     assert (detector, reason) in named, named
@@ -788,8 +788,8 @@ def test_sibling_candidate_pool_caps_reach_coverage(tmp_path, monkeypatch,
     so an identical event flipped scan_status in one detector and vanished in
     two others.
     """
-    import paperconan._audit as audit
-    monkeypatch.setattr(audit, knob, 2)
+    from paperconan import collisions
+    monkeypatch.setattr(collisions, knob, 2)
 
     _write_csv(tmp_path / "d" / "p.csv", _grid_for_pool_cap(detector))
     scan = scan_dir(str(tmp_path / "d"), str(tmp_path / "out"), write_html=False)
@@ -1057,9 +1057,9 @@ def test_two_budgets_in_one_detector_survive_a_real_scan(tmp_path, monkeypatch):
     budget. Starving both is the production shape that a `reason`-less dedup key
     would collapse.
     """
-    import paperconan._audit as audit
-    monkeypatch.setattr(audit, "_RECURRING_VEC_BUDGET", 1)
-    monkeypatch.setattr(audit, "_WITHIN_ROW_VEC_BUDGET", 1)
+    from paperconan import collisions
+    monkeypatch.setattr(collisions, "_RECURRING_VEC_BUDGET", 1)
+    monkeypatch.setattr(collisions, "_WITHIN_ROW_VEC_BUDGET", 1)
 
     # Two figure-named files: the cross-figure pass is skipped outright unless two
     # distinct figure keys are present, so a single panel can only ever starve the
@@ -1576,13 +1576,13 @@ def test_a_fully_derived_rectangle_demotes_and_an_overflowed_one_does_not():
 
 def test_a_fold_that_overflows_its_label_cap_is_kept_not_demoted(monkeypatch):
     """Abstention on overflow, asserted rather than inferred."""
-    import paperconan._audit as audit
+    from paperconan import collisions
 
-    monkeypatch.setattr(audit, "_ROW_REUSE_LABEL_CAP", 2)
+    monkeypatch.setattr(collisions, "_ROW_REUSE_LABEL_CAP", 2)
     derived_a = [f"Mean of {i} (ng/mL)" for i in range(12)]
     derived_b = [f"Normalized {i} (%)" for i in range(12)]
 
-    found = [f for f in audit.detect_scaled_row_reuse(
+    found = [f for f in collisions.detect_scaled_row_reuse(
         _panels(derived_a, derived_b, ratio=2.0), profile="review",
         max_findings=10 ** 6) if f["kind"] == "scaled_row_reuse"]
     assert found, "fixture no longer produces a scaled reuse"

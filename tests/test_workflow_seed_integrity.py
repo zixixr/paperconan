@@ -605,8 +605,8 @@ def test_an_incomplete_scan_makes_the_packet_declare_itself_incomplete(tmp_path,
     caveat instead. Now that they record into ScanCoverage, the packet must
     carry the real one — and only when a cap actually bit.
     """
-    import paperconan._audit as audit
-    monkeypatch.setattr(audit, "_ROW_REL_BUDGET", 1)
+    from paperconan import detectors
+    monkeypatch.setattr(detectors, "_ROW_REL_BUDGET", 1)
 
     data = tmp_path / "data"
     rows = ["," .join(f"c{j}" for j in range(14))]

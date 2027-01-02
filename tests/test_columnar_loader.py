@@ -1,7 +1,8 @@
 import numpy as np
 import openpyxl
 import pytest
-from paperconan._audit import load_workbook_rows
+from paperconan import io
+from paperconan.io import load_workbook_rows
 from paperconan._sheet import Sheet
 
 
@@ -25,8 +26,7 @@ def test_load_returns_sheets(tmp_path):
 
 
 def test_oversized_sheet_is_none(tmp_path, monkeypatch):
-    import paperconan._audit as A
-    monkeypatch.setattr(A, "_MAX_CELLS", 5)
+    monkeypatch.setattr(io, "_MAX_CELLS", 5)
     p = tmp_path / "big.xlsx"
     _write_xlsx(p, [[i, i, i] for i in range(10)])   # 30 cells > 5
     out = load_workbook_rows(str(p))
@@ -75,13 +75,13 @@ def test_load_table_yields_sheets(tmp_path):
 
 
 def test_calamine_matches_openpyxl(tmp_path):
-    import importlib.util, paperconan._audit as A
+    import importlib.util
     if importlib.util.find_spec("python_calamine") is None:
         import pytest; pytest.skip("python-calamine not installed")
     p = tmp_path / "a.xlsx"
     _write_xlsx(p, [["H", "K"], [1, 2.5], [3, 4.0], [5, 6.25], [None, 7]])
-    via_cal = A._load_workbook_calamine(str(p))
-    via_op = A._load_workbook_openpyxl(str(p))
+    via_cal = io._load_workbook_calamine(str(p))
+    via_op = io._load_workbook_openpyxl(str(p))
     for name in via_op:
         a, b = via_cal[name], via_op[name]
         assert (a is None) == (b is None)
@@ -95,8 +95,7 @@ def test_calamine_huge_bounding_box_is_none_not_oom(tmp_path, monkeypatch):
     import importlib.util
     if importlib.util.find_spec("python_calamine") is None:
         pytest.skip("no calamine")
-    import paperconan._audit as A
-    monkeypatch.setattr(A, "_MAX_CELLS", 1_000_000)
+    monkeypatch.setattr(io, "_MAX_CELLS", 1_000_000)
     p = tmp_path / "huge.xlsx"; wb = openpyxl.Workbook(); ws = wb.active
     ws["A1"] = 1
     ws["C1000000"] = 2          # ~3M declared cells > 1M cap (within Excel's row limit)
@@ -114,6 +113,6 @@ def test_calamine_huge_bounding_box_is_none_not_oom(tmp_path, monkeypatch):
         return orig(self, *a, **k)
 
     monkeypatch.setattr(pc.CalamineSheet, "to_python", spy)
-    out = A._load_workbook_calamine(str(p))   # must NOT OOM; oversized -> None
+    out = io._load_workbook_calamine(str(p))   # must NOT OOM; oversized -> None
     assert out["Sheet"] is None
     assert calls["n"] == 0                     # never materialized the huge box

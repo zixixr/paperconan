@@ -8,8 +8,15 @@ boolean mask so evidence keeps int-vs-float fidelity. The reconstruction rule in
 evidence builder.
 """
 from __future__ import annotations
+
 import math
+
 import numpy as np
+
+
+def _coerce_cell(s):
+    """Trim text read from delimited, workbook and document cells."""
+    return None if s is None else _coerce_text_number(s.strip())
 
 
 def _coerce_text_number(s):
@@ -21,9 +28,6 @@ def _coerce_text_number(s):
     text rather than becoming a value the Sheet cannot represent."""
     t = s.strip()
     if not t:
-        # `_coerce_cell` turns a blank cell into None, and these two have to agree:
-        # the loaders' parity tests compare them, so a split here would make that
-        # comparison pass while the readers disagree.
         return None
     try:
         value = int(t)
@@ -46,14 +50,16 @@ def _large_integer(value):
     return number if number == value else str(value)
 
 
-def _is_num(x):
-    # mirror paperconan._audit.is_num WITHOUT importing it (avoid a cycle):
-    # bool is NOT numeric; NaN/inf are NOT numeric.
+def is_num(x):
     if x is None or isinstance(x, bool):
         return False
     if isinstance(x, (int, float)):
         return not (isinstance(x, float) and (math.isnan(x) or math.isinf(x)))
     return False
+
+
+def to_float(x):
+    return float(x) if is_num(x) else None
 
 
 class Sheet:
@@ -77,14 +83,10 @@ class Sheet:
         for r, row in enumerate(rows):
             for c, v in enumerate(row):
                 if isinstance(v, str):
-                    # Mirrors _audit._fill_sheet_from_rows: a numeral held as text is
-                    # a number. Kept in step deliberately -- the loaders' parity tests
-                    # compare these two implementations, so a split here would make
-                    # that comparison stop meaning anything.
                     v = _coerce_text_number(v)
                 if isinstance(v, int) and abs(v) >= 2**53:
                     v = _large_integer(v)
-                if _is_num(v):
+                if is_num(v):
                     numeric[r, c] = float(v)
                     if isinstance(v, int):
                         ints[r, c] = True

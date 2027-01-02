@@ -8,8 +8,7 @@ scalar multiple of each other across many columns) never touches a column pair.
 """
 from __future__ import annotations
 
-import paperconan._audit as _audit
-from paperconan import scan_dir
+from paperconan import detectors, scan_dir
 from paperconan._audit import benign_reason, detect_row_relations
 from paperconan._profiles import apply_profile_to_findings
 from paperconan._sheet import Sheet
@@ -114,7 +113,7 @@ def test_row_relations_bounded_by_budget(monkeypatch):
     # default budget: the ratio pair is found
     assert detect_row_relations(sheet, 1, 3, 1, 41, header[1:])
     # a starved budget stops before doing the per-pair column scan (cost bound)
-    monkeypatch.setattr(_audit, "_ROW_REL_BUDGET", 1)
+    monkeypatch.setattr(detectors, "_ROW_REL_BUDGET", 1)
     assert detect_row_relations(sheet, 1, 3, 1, 41, header[1:]) == []
 
 

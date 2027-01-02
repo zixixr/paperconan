@@ -6,7 +6,7 @@ import numpy as np
 import openpyxl
 import pytest
 
-from paperconan import _audit as audit, _drill as drill
+from paperconan import _audit as audit, _drill as drill, collisions, io
 from paperconan._adjudicated_html import _match_finding, _visible_scan_findings
 from paperconan._drill_render import render_explain
 from paperconan._formula_cache import OoxmlFormulaInspectionLimit, inspect_ooxml_formula_cache
@@ -84,11 +84,11 @@ def test_direct_and_related_match():
 
 
 def test_dimensionless_sheet_and_ragged_cap(monkeypatch):
-    monkeypatch.setattr(audit, "_MAX_CELLS", 1000)
-    sheet, cells = audit._fill_sheet_from_rows(([i] for i in range(900)), 0, 0, 0)
+    monkeypatch.setattr(io, "_MAX_CELLS", 1000)
+    sheet, cells = io._fill_sheet_from_rows(([i] for i in range(900)), 0, 0, 0)
     assert cells == 900 and sheet.cell(899, 0) == 899
     assert sheet._ints.dtype == np.bool_
-    assert audit._fill_sheet_from_rows([[1] * 600, [1]], 0, 0, 0)[0] is None
+    assert io._fill_sheet_from_rows([[1] * 600, [1]], 0, 0, 0)[0] is None
 
 
 def test_read_only_cli_avoids_scientific_imports(tmp_path):
@@ -137,23 +137,23 @@ def test_pdf_budget_precedes_extraction(monkeypatch):
         def extract(self):
             pytest.fail("oversized PDF table reached extraction")
 
-    monkeypatch.setattr(audit, "_MAX_CELLS", 3)
+    monkeypatch.setattr(io, "_MAX_CELLS", 3)
     assert tables_to_sheets("d", [("a", Table())]) == {"d!a": None}
 
 
 def test_tail_signature_cache_is_bounded_and_optional(monkeypatch):
     grids = {("a", str(j)): {(i, 0): j + i + .1234567 for i in range(10)} for j in range(4)}
-    original = audit._decimal_tail_signature
+    original = collisions._decimal_tail_signature
     calls = []
 
     def counting(value, **kwargs):
         calls.append(value)
         return original(value, **kwargs)
 
-    monkeypatch.setattr(audit, "_decimal_tail_signature", counting)
+    monkeypatch.setattr(collisions, "_decimal_tail_signature", counting)
     cached = audit.detect_collisions(grids)
     assert len(calls) == 40
-    monkeypatch.setattr(audit, "_MAX_CELLS", 1)
+    monkeypatch.setattr(io, "_MAX_CELLS", 1)
     assert audit.detect_collisions(grids) == cached
     assert len(calls) > 80
 
