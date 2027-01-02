@@ -2,7 +2,7 @@
 from __future__ import annotations
 import os
 
-TABULAR_EXTS = {"xlsx", "csv", "tsv"}
+TABULAR_EXTS = {"xlsx", "xls", "xlsm", "xlsb", "csv", "tsv"}
 IMAGE_EXTS = {"png", "jpg", "jpeg", "tif", "tiff", "webp"}
 DOCUMENT_EXTS = {"pdf"}
 

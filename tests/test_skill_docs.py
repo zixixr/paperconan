@@ -128,7 +128,7 @@ def _python_identifier_text(path: Path) -> str:
 
 
 def _tracked_surface_text(relative: str, path: Path) -> str | None:
-    if relative in {"README.md", "pyproject.toml"} or relative.startswith(
+    if relative in {"README.md", "README.zh-CN.md", "pyproject.toml"} or relative.startswith(
         ("docs/", "examples/", "skills/")
     ):
         try:
@@ -186,6 +186,7 @@ def test_tracked_product_surfaces_follow_neutral_language_policy() -> None:
         "guil" + "ty",
         "造" + "假",
         "伪" + "造",
+        "编" + "造",
         "捏" + "造",
         "作" + "假",
         "实" + "锤",

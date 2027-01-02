@@ -26,7 +26,8 @@ def _coerce_text_number(s):
         # comparison pass while the readers disagree.
         return None
     try:
-        return int(t)
+        value = int(t)
+        return value if abs(value) < 2**53 else s
     except ValueError:
         pass
     try:
@@ -34,6 +35,15 @@ def _coerce_text_number(s):
     except ValueError:
         return s
     return v if math.isfinite(v) else s
+
+
+def _large_integer(value):
+    """Align native workbook integers with exact binary64 values, preserving other digits."""
+    try:
+        number = float(value)
+    except OverflowError:
+        return str(value)
+    return number if number == value else str(value)
 
 
 def _is_num(x):
@@ -72,6 +82,8 @@ class Sheet:
                     # compare these two implementations, so a split here would make
                     # that comparison stop meaning anything.
                     v = _coerce_text_number(v)
+                if isinstance(v, int) and abs(v) >= 2**53:
+                    v = _large_integer(v)
                 if _is_num(v):
                     numeric[r, c] = float(v)
                     if isinstance(v, int):

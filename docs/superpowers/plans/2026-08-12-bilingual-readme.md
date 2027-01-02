@@ -58,7 +58,7 @@ Minimally revise phrases that conflict with the repository's neutral-language ru
 算法标注的可疑模式        -> 算法标注的统计信号
 把可疑 signal 提交        -> 把待解释 signal 提交
 定位可疑数值模式          -> 定位待解释的数值模式
-被编造数据挤占空间        -> 被不可靠数据挤占空间
+被待核数据挤占空间        -> 被不可靠数据挤占空间
 ```
 
 Keep the documented statement warning users not to make public accusations, because it is safety guidance rather than an accusation by the project.

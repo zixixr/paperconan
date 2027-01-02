@@ -34,12 +34,23 @@ def tables_to_sheets(stem, labeled_tables):
     for CSV input; ragged rows are padded to the widest row. Tables with no
     content at all are dropped.
     """
+    from ._audit import _MAX_CELLS
+    remaining = _MAX_CELLS
     sheets = {}
     for label, table in labeled_tables:
-        rows = [[_coerce_cell(_as_text(c)) for c in row] for row in (table or [])]
+        rows = []
+        width = 0
+        for row in table or ():
+            width = max(width, len(row))
+            if (len(rows) + 1) * width > remaining:
+                sheets[f"{stem}!{label}"] = None
+                rows = []
+                break
+            rows.append([_coerce_cell(_as_text(c)) for c in row])
         if not any(c is not None for row in rows for c in row):
             continue  # nothing in this table — drop it rather than emit noise
-        maxc = max((len(r) for r in rows), default=0)
+        maxc = width
+        remaining -= len(rows) * width
         for r in rows:
             if len(r) < maxc:
                 r.extend([None] * (maxc - len(r)))
@@ -71,12 +82,22 @@ def load_pdf_tables(path):
             "pip install 'paperconan[pdf]'"
         ) from e
 
-    labeled = []
     with pdfplumber.open(path) as pdf:
-        for pi, page in enumerate(pdf.pages, start=1):
-            for ti, table in enumerate(page.extract_tables(), start=1):
-                labeled.append((f"p{pi}_t{ti}", table))
-    return tables_to_sheets(_stem(path), labeled)
+        tables = ((f"p{pi}_t{ti}", table.extract())
+                  for pi, page in enumerate(pdf.pages, start=1)
+                  for ti, table in enumerate(page.find_tables(), start=1))
+        return tables_to_sheets(_stem(path), tables)
+
+
+def _word_rows(table):
+    # python-docx aliases merged positions to the anchor XML element.
+    seen = set()
+    for row in table.rows:
+        values = [None] * getattr(row, "grid_cols_before", 0)
+        for cell in row.cells:
+            values.append(None if cell._tc in seen else cell.text)
+            seen.add(cell._tc)
+        yield values
 
 
 def load_docx_tables(path):
@@ -93,8 +114,5 @@ def load_docx_tables(path):
         ) from e
 
     doc = docx.Document(path)
-    labeled = []
-    for ti, table in enumerate(doc.tables, start=1):
-        rows = [[cell.text for cell in row.cells] for row in table.rows]
-        labeled.append((f"t{ti}", rows))
-    return tables_to_sheets(_stem(path), labeled)
+    tables = ((f"t{ti}", _word_rows(table)) for ti, table in enumerate(doc.tables, start=1))
+    return tables_to_sheets(_stem(path), tables)

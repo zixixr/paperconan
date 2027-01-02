@@ -18,7 +18,7 @@ paperconan 跑一组数值取证检测器，把"值得人工复核的位置"找�
 | `within_col_decimal_repetition` | 同一列末两位高度重复 | 大量值都以 `.37` 结尾 |
 | `rounded_to_half_or_int` | 整列被舍入到固定刻度 | 全部落在整数、0.5 或 0.25 网格 |
 | `identical_after_rounding` | 多个 cell 舍到 1 位小数后相同但精确值不同 | 先写概数再反向补精度 |
-| `missing_last_digits` | 某些末位数字从不出现 | 编造者偏好"漂亮"尾数 |
+| `missing_last_digits` | 某些末位数字从不出现 | 复核舍入规则与记录精度 |
 | `many_equal_pairs` | 两个本该独立的列里大量 byte-identical | 9/10 一致，只手改一格 |
 | `row_pair_digit_coupling` | 两行之间高位改变但小数/个位异常保留 | `197.2 → 167.2`、`165.5 → 155.5` 成串出现 |
 | `cross_sheet_position_identical` | 两张 sheet 同位置数值完全一样 | 同一份样本被复制到另一张表 |
@@ -30,7 +30,7 @@ paperconan 跑一组数值取证检测器，把"值得人工复核的位置"找�
 | `scaled_row_reuse` / `identical_row_reuse` | **跨 block / 跨 sheet** 某条件行是另一行的标量倍（k≠1）或逐值完全相同——`constant_ratio_row` 的跨块版 | DMSO 组某行 = MMS 组同条件 × 1.05 逐列 204 格 |
 | `grim_inconsistent` / `grimmer_inconsistent` | 报告的均值 / SD 对整数数据不可能 | 计数均值或 SD 与 n 不自洽 |
 | `last_digit_chi_square` | 末位数字偏离均匀分布（χ² 检验） | 整张 sheet 的末位数字集中 |
-| `repeated_two_decimal_endings` | 末两位高度集中 | 批量编造数字的尾数指纹 |
+| `repeated_two_decimal_endings` | 末两位高度集中 | 复核固定步长与舍入规则 |
 
 每条 finding 都带 `severity`、文件、sheet、block 行列范围、规则字符串和 evidence。**跨表类（`cross_sheet_*`）优先级最高** —— 既能抓同一文件内两张 sheet，也能抓两个独立文件之间的数据复用。
 

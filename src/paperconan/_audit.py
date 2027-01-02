@@ -45,7 +45,7 @@ from ._formula_cache import (
     inspect_ooxml_formula_cache,
 )
 from ._profiles import apply_profile_to_findings, normalize_profile
-from ._sheet import Sheet
+from ._sheet import Sheet, _coerce_text_number, _large_integer
 from .schema import PaperconanInputError
 
 # Canonical list of the per-block finding-group keys emitted into every
@@ -84,7 +84,7 @@ def to_float(x):
 def last_significant_digit(x):
     if x is None or x == 0:
         return None
-    s = f"{x:.10g}"
+    s = f"{x:.10g}".partition("e")[0]
     digits = [c for c in s if c.isdigit()]
     return digits[-1] if digits else None
 
@@ -218,6 +218,8 @@ def _fill_sheet_from_rows(rows_iter, mr, mc, loaded):
                 # table was analysable as .csv and invisible as .xlsx. `_coerce_cell`
                 # is the same parser those paths use, so all three now agree.
                 v = _coerce_cell(v)
+            if isinstance(v, int) and abs(v) >= 2**53:
+                v = _large_integer(v)
             if is_num(v):
                 numeric[r, c] = float(v)
                 if isinstance(v, int) and not isinstance(v, bool):
@@ -275,7 +277,7 @@ def _calamine_cell(v):
     """Normalize one python_calamine typed value to the shape openpyxl's read_only
     reader produces, so a Sheet built from calamine rows is byte-identical:
       - "" (calamine's empty cell) -> None (openpyxl yields None for empty cells)
-      - whole-number float -> int (openpyxl coerces every integral value to int)
+      - integral floats in the safe integer range -> int
       - datetime.date -> datetime.datetime at midnight (openpyxl never yields bare date)
     bool / str / datetime / non-integral float pass through unchanged."""
     if isinstance(v, bool):
@@ -283,7 +285,7 @@ def _calamine_cell(v):
     if v == "":
         return None
     if isinstance(v, float):
-        if math.isfinite(v) and v == int(v):
+        if abs(v) < 2**53 and v.is_integer():
             return int(v)
         return v
     if isinstance(v, datetime.datetime):
@@ -347,20 +349,7 @@ def _coerce_cell(s):
     as a value: `numeric` spells "no number here" as NaN, `cell()` promises the
     source value back, and json.dumps would emit a bare NaN literal that is not
     JSON. Those stay text -- what cannot be represented is not parsed."""
-    if s is None:
-        return None
-    s = s.strip()
-    if not s:
-        return None
-    try:
-        return int(s)
-    except ValueError:
-        pass
-    try:
-        v = float(s)
-    except ValueError:
-        return s
-    return v if math.isfinite(v) else s
+    return None if s is None else _coerce_text_number(s.strip())
 
 
 def load_csv_rows(path, delimiter):
@@ -1740,6 +1729,11 @@ def detect_arithmetic_progression(sheet, r0, r1, c0, c1, header):
     return findings
 
 
+def _duplicate_values(values):
+    # Preserve distinct measurements below the fixed rounding resolution.
+    return np.where(np.abs(values) < 1e-4, values, np.round(values, 4))
+
+
 def detect_within_column_patterns(sheet, r0, r1, c0, c1, header, min_n=6):
     """Detect within-column anomalies:
        - many identical values in one column (Su Jiacao: '13 中 8 个相同')
@@ -1759,7 +1753,7 @@ def detect_within_column_patterns(sheet, r0, r1, c0, c1, header, min_n=6):
         # Cheap column descriptors shared by the within-col detectors below, so a
         # downstream prefilter can decide precisely (categorical/integer column,
         # low-cardinality, value peek) instead of guessing from the column name alone.
-        vals_rounded = np.round(a_clean, 4)
+        vals_rounded = _duplicate_values(a_clean)
         counts = Counter(vals_rounded.tolist())
         n_distinct = int(len(counts))
         all_integer = bool(np.all(np.abs(a_clean - np.round(a_clean)) < 1e-9))
@@ -1944,7 +1938,7 @@ def detect_dispersed_repeats(sheet, r0, r1, c0, c1, header, min_n=30):
                 for rr in rs[:8]:
                     example_cells.append((rr + 1, c + 1))
             col_name = header[c - c0] if c - c0 < len(header) else f"col{c}"
-            core_arr = np.round(np.array([v for _, v in core]), 4)
+            core_arr = _duplicate_values(np.array([v for _, v in core]))
             counts = Counter(core_arr.tolist())
             findings.append(dict(
                 kind="within_col_dispersed_repeats",
@@ -7630,7 +7624,8 @@ def scan_dir(in_dir, out_dir, *, write_md=False, write_html=True, paper=None,
                 # doesn't demote it.
                 bd = detect_block_value_duplication(sheet, r0, r1, c0, c1, header)
                 iar = detect_identical_after_rounding(sheet, r0, r1, c0, c1, header)
-                gg = detect_grim_grimmer(sheet, r0, r1, c0, c1, header)
+                # A combined extent can span panels with different units and sample sizes.
+                gg = [] if panels else detect_grim_grimmer(sheet, r0, r1, c0, c1, header)
                 if rel or ap or eq or rp or rr or wc or bd or iar or gg:
                     sheet_context = " ".join([os.path.basename(f), sn, *[str(h) for h in header]])
                     # Bound this block's finding count BEFORE attaching evidence, so trimmed
@@ -7657,6 +7652,12 @@ def scan_dir(in_dir, out_dir, *, write_md=False, write_html=True, paper=None,
                         block_cap = remaining if per_block is None else min(per_block, remaining)
                     else:
                         block_cap = per_block
+                    if panels:
+                        combined = dict(block=dict(rows=f"{r0+1}-{r1}", cols=f"{c0+1}-{c1}"), **groups)
+                        _dedup_overlapping_blocks(report_blocks[sheet_first_index:] + [combined], 0, extent)
+                        groups = {name: combined[name] for name in groups}
+                        if not any(groups.values()):
+                            continue
                     omitted = _cap_block_findings(groups, block_cap)
                     findings_omitted_total += omitted
                     findings_kept_total += sum(len(v) for v in groups.values())
@@ -7675,13 +7676,6 @@ def scan_dir(in_dir, out_dir, *, write_md=False, write_html=True, paper=None,
                         findings_omitted=omitted,
                         **{group: groups[group] for group in BLOCK_FINDING_GROUPS},
                     ))
-            # A relation this sheet showed both per sub-block and whole is ONE
-            # fact; reporting it from both extents put two ranked rows on the
-            # reader's page. Findings dropped here were already charged to the
-            # budget block by block, so give that back -- otherwise a later sheet
-            # hits the cap on re-reports that were thrown away.
-            findings_kept_total -= _dedup_overlapping_blocks(
-                report_blocks, sheet_first_index, _whole_sheet_extent(sheet))
             coverage.mark_sheet_succeeded()
             coverage.mark_block_analyzed(blocks_analyzed_here)
             if blocks_analyzed_here < len(blocks):
@@ -7853,11 +7847,12 @@ def write_markdown_report(out, path):
 
     high = []
     medium = []
+    lower = defaultdict(list)
     def push(b, r):
         sev = r.get("severity", "low")
         row = dict(file=b["file"], sheet=b["sheet"], block_rows=b["block"]["rows"],
                    kind=r["kind"], rule=r.get("rule", ""), n=r.get("n", r.get("n_cells", "?")))
-        (high if sev == "high" else medium).append(row)
+        (high if sev == "high" else medium if sev == "medium" else lower[sev]).append(row)
 
     # Driven by the canonical registry rather than a literal list. The literal that
     # stood here had gone stale: `row_relations` -- every "row B = row A * k" signal --
@@ -7871,13 +7866,13 @@ def write_markdown_report(out, path):
 
     csf = out.get("cross_sheet_findings", [])
     if csf:
-        lines.append(f"## ⚠️ Cross-sheet bit-identical collisions ({len(csf)})\n")
+        lines.append(f"## Cross-sheet signals ({len(csf)})\n")
         for cf in csf:
             sev = cf.get("severity", "?")
             lines.append(f"- **[{cf['kind']}]** ({sev}) `{cf['file']}` — {cf['rule']}")
             for ex in cf.get("examples", [])[:3]:
                 if isinstance(ex, dict):
-                    lines.append(f"    example: row {ex['row']}, col {ex['col']}, value {ex['value']}")
+                    lines.append("    example: " + json.dumps(ex, ensure_ascii=False, default=str))
                 else:
                     lines.append(f"    shared value: {ex}")
         lines.append("")
@@ -7895,6 +7890,12 @@ def write_markdown_report(out, path):
     if len(medium) > 30:
         lines.append(f"- … and {len(medium) - 30} more (see scan.json)")
     lines.append("")
+
+    for severity, records in sorted(lower.items()):
+        lines.append(f"## {severity.title()}-severity findings ({len(records)})\n")
+        for r in records[:30]:
+            lines.append(f"- [{r['kind']}] `{r['file']}::{r['sheet']}` rows {r['block_rows']} → `{r['rule']}`")
+        lines.append("")
 
     # last-digit chi-square (BH-FDR-significant, falling back to raw p for old scans)
     def _digit_sig(d):

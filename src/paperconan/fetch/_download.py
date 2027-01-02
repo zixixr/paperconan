@@ -2342,7 +2342,12 @@ def _tabular_content_error(name: str, data: bytes) -> str | None:
 
     kind = asset_type(name)
     extension = os.path.splitext(name)[1].lower()
-    if extension == ".xlsx":
+    if extension == ".xls":
+        if not data.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+            return "downloaded attachment is not an XLS compound document"
+        return None
+    if extension in {".xlsx", ".xlsm", ".xlsb"}:
+        workbook_part = "xl/workbook.bin" if extension == ".xlsb" else "xl/workbook.xml"
         source = io.BytesIO(data)
         try:
             _preflight_zip_entry_count(
@@ -2358,9 +2363,9 @@ def _tabular_content_error(name: str, data: bytes) -> str | None:
             zipfile.BadZipFile,
             zipfile.LargeZipFile,
         ):
-            return "downloaded attachment is not a valid XLSX workbook"
-        if not {"[Content_Types].xml", "xl/workbook.xml"} <= members:
-            return "downloaded attachment is not a valid XLSX workbook"
+            return f"downloaded attachment is not a valid {extension[1:].upper()} workbook"
+        if not {"[Content_Types].xml", workbook_part} <= members:
+            return f"downloaded attachment is not a valid {extension[1:].upper()} workbook"
         return None
 
     if kind == "tabular":

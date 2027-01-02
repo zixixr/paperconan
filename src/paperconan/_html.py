@@ -183,6 +183,14 @@ def _render_cross_sheet_examples(cf: dict) -> str:
     examples = cf.get("examples") or []
     if not examples:
         return ""
+    if isinstance(examples[0], dict) and not ({"row", "col", "value"} <= examples[0].keys()
+                                              or "tail" in examples[0]):
+        keys = list(dict.fromkeys(k for ex in examples[:10] for k in ex))
+        head = "".join(f"<th>{_esc(k)}</th>" for k in keys)
+        body = "".join("<tr>" + "".join(f"<td>{_esc(ex.get(k))}</td>" for k in keys)
+                       + "</tr>" for ex in examples[:10])
+        return (f'<div class="ev-wrap"><table class="ev"><thead><tr>{head}</tr></thead>'
+                f'<tbody>{body}</tbody></table></div>')
     # within-row shared-fraction form: each example is a shared tail with the values sharing it
     if examples and isinstance(examples[0], dict) and "tail" in examples[0]:
         rows = []
@@ -422,12 +430,12 @@ def _render_finding_card(
     hidden_style = ' style="display:none"' if profile_action == "hidden" else ""
     scope = item.get("scope", "block")
     return (
-        f'<details class="finding" data-severity="{sev}" data-scope="{_esc(scope)}" '
+        f'<details class="finding" data-severity="{_esc(sev)}" data-scope="{_esc(scope)}" '
         f'data-kind="{_esc(kind)}" '
         f'data-file="{_esc(file_)}" data-profile-action="{_esc(profile_action)}" '
         f'data-searchable="{_esc(searchable)}"{open_attr}{hidden_style}>'
         '<summary>'
-        f'<span class="badge sev-{sev}">{sev}</span>'
+        f'<span class="badge sev-{_esc(sev)}">{_esc(sev)}</span>'
         f'<span class="badge kind">{_esc(kind)}</span>'
         f'<span class="loc">{loc}{extra_meta}</span>'
         '</summary>'
@@ -513,7 +521,7 @@ def _render_digit_section(scan: dict) -> str:
     return (
         f'<section id="sec-digit" class="section">'
         f'<h2>Last-digit χ² anomalies ({len(items)} sheets, BH-FDR q ≤ 0.05)</h2>'
-        f'<p class="hint">真实测量末位数字应近似均匀分布；偏离表示数字可能是人工构造。</p>'
+        f'<p class="hint">末位数字分布偏离均匀分布，请结合测量精度和舍入规则复核。</p>'
         f'{"".join(cards)}</section>'
     )
 
@@ -534,7 +542,7 @@ def _render_decimal_section(scan: dict) -> str:
     return (
         f'<section id="sec-decimal" class="section">'
         f'<h2>Over-represented two-decimal endings ({len(items)} sheets)</h2>'
-        f'<p class="hint">某些末两位异常频繁出现，可能是编造数字的指纹。</p>'
+        f'<p class="hint">某些末两位出现频繁，属待解释异常。</p>'
         f'<div class="ev-wrap"><table class="ev meta-table">'
         '<thead><tr><th>sheet</th><th>n</th><th>unique endings</th>'
         '<th>top endings</th></tr></thead>'
@@ -872,7 +880,7 @@ def write_html_report(scan: dict, out_path: str) -> None:
         '<aside class="filters"><p class="muted">no findings</p></aside>'
 
     stats = "".join([
-        f'<span class="stat"><strong>{scan.get("n_files", 0)}</strong> files</span>',
+        f'<span class="stat"><strong>{_esc(scan.get("n_files", 0))}</strong> files</span>',
         f'<span class="stat"><strong>{n_sheets}</strong> sheets w/ findings</span>',
         f'<span class="stat sev-high"><strong>{sev["high"]}</strong> high</span>',
         f'<span class="stat sev-medium"><strong>{sev["medium"]}</strong> medium</span>',
