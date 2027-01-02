@@ -20,12 +20,11 @@ mkdir -p "$ROOT/references" "$ROOT/examples/demo_paper/audit"
 
 # Skill entrypoint + references
 cp skills/paperconan/SKILL.md "$ROOT/"
-cp \
-  skills/paperconan/references/detectors.md \
-  skills/paperconan/references/interpretation.md \
-  skills/paperconan/references/output-schema.md \
-  skills/paperconan/references/judgment-rubric.md \
-  "$ROOT/references/"
+# Use the public manifest so local drafts stay out of release artifacts.
+for ref in adjudication-tiers adversarial-review batch-workflow case-patterns \
+           detectors interpretation judgment-rubric output-schema report-templates; do
+  cp "skills/paperconan/references/$ref.md" "$ROOT/references/"
+done
 
 # Worked example (data generator + preview + the demo audit output users can eyeball)
 cp examples/make_demo_data.py examples/report-preview.png examples/README.md "$ROOT/examples/"

@@ -28,6 +28,11 @@ Thumbs.db
 # Local test outputs / sample data
 audit/
 *.xlsx
+*.xls
+*.xlsm
+*.xlsb
+/paperconan_data/
+/tmp/
 scan.json
 REPORT.md
 

@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --quiet ".[test]"
-          # The suite pins the five places a version is written to each other. It cannot
+          # The suite checks the version recorded in the package and its artifacts. It cannot
           # compare any of them to the tag, which is the pair this step adds.
           python -m pytest tests/test_packaging.py -q
           python - <<'PY'
@@ -66,7 +66,7 @@ jobs:
           print(f"tag and pyproject agree on {tag}")
           PY
 
-      - name: Create or update the release entry
+      - name: Create the release entry if missing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -81,7 +81,7 @@ jobs:
             "${GITHUB_REF_NAME#v}" > notes.md
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             # A hand-made entry, or a re-pushed tag. Neither is a failure.
-            gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
+            echo "Existing release retained with its original notes."
           else
             gh release create "${GITHUB_REF_NAME}" \
               --title "${GITHUB_REF_NAME}" \
