@@ -168,7 +168,7 @@ paperconan report scan.json --verdict verdict.json --out report.html
 # render an adjudicated report from a human/agent verdict
 ```
 
-Entry point: `paperconan._audit:main` (see `[project.scripts]` in `pyproject.toml`).
+Entry point: `paperconan._cli:main` (see `[project.scripts]` in `pyproject.toml`).
 
 ---
 
@@ -176,14 +176,20 @@ Entry point: `paperconan._audit:main` (see `[project.scripts]` in `pyproject.tom
 
 ```
 src/paperconan/            the engine (installed package)
-  _audit.py                CLI entry + orchestration: load → detect → prefilter → report
+  _cli.py                  CLI entry and subcommand dispatch
+  _audit.py                scan orchestration: load → detect → prefilter → report
   detectors.py             per-column & column-pair detectors (offset/ratio/sum/linear/…)
   collisions.py            cross-sheet / cross-file duplication detection
+  _local_runs.py           local ratio and offset detectors
+  _precision.py            numeric precision and rounding helpers
+  _detector_common.py      shared detector helpers
+  _ratio_experiments.py    offline ratio experiments
   _sheet.py                columnar Sheet substrate (numpy-backed; the array engine)
   _prefilter.py            _profiles.py   false-positive control (profiles, prefilter gates)
   _extract.py              table extraction from pdf/docx (optional deps)
   _html.py                 _adjudicated_html.py   HTML report renderers
-  packet.py schema.py io.py  packet/schema/IO plumbing
+  io.py                    table readers and numeric block segmentation
+  packet.py schema.py      review packets and schema
   fetch/                   supplement download helpers
 tests/                     pytest suite + golden/ + fixtures/
 skills/paperconan/         the distributable AI skill (SKILL.md) — the recommended way to use the tool

@@ -42,6 +42,30 @@ PaperConan 不配置模型 API、密钥或 provider SDK，也不自主做图像�
 Agent 应先确认能读取本地图像，先看整图，再对小面板使用原始像素裁剪，并把每个资产
 记为 reviewed、unresolved、unreadable 或 deferred。
 
+## 分层查看扫描结果
+
+```bash
+scan=data/audit/scan.json
+paperconan sheets "$scan"
+paperconan overview "$scan" --max-locations 20
+paperconan drill "$scan" 1
+paperconan drill "$scan" 1 --kind constant_offset --max-findings 50
+paperconan explain "$scan" "$finding_id" --full
+```
+
+先用 `sheets` 确认文件和表名，再用 `overview` 选择位置。将示例中的 `1`、`constant_offset` 换成本次结果中的位置编号和类型。把 `drill --kind` 给出的完整 ID（含可能出现的 `#N` 后缀）赋给 `finding_id`，再运行 `explain`。这些命令都支持 `--json`。
+
+`explain` 默认读取扫描时保存的证据片段。`--full` 尝试回读原文件，文件已移动、大小或修改时间变化时请重新扫描。若 `coverage` 提示信号未展示或检测范围受限，请按提示扩大列表或核查原表。
+
+## 工作流
+
+```bash
+paperconan workflow start data --out review-work
+paperconan workflow status review-work
+```
+
+工作目录应放在输入目录外。`start` 生成扫描结果、初始状态和候选清单，`status` 查看当前阶段与剩余预算。要保留旧工作目录中的结果，请使用新目录。仅在确认可以覆盖时使用 `--force`。
+
 ## 拉取开放源数据
 
 ```bash
@@ -77,7 +101,7 @@ scan = audit_dir(
 )
 ```
 
-`write_html=True` 需要 evidence，会强制打开。CLI 入口是 `paperconan._audit:main`，库入口推荐 `paperconan.audit_dir()`。
+`write_html=True` 需要 evidence，会强制打开。CLI 入口是 `paperconan._cli:main`，库入口推荐 `paperconan.audit_dir()`。
 
 判定后报告也能直接从库里渲染（等价于 `paperconan report` 子命令）：
 
@@ -108,8 +132,10 @@ paperconan report data/audit/scan.json --verdict verdict.json --out adjudication
 | `PAPERCONAN_MAX_REPORT_BLOCKS` | `2000` | 最多收集多少个带 finding 的 block |
 | `PAPERCONAN_MAX_FINDINGS_PER_BLOCK` | `150` | 单 block 最多保留多少条 finding（密集/高相关 block 的 O(col²) 成对信号会成千上万，取 severity 最高的 N 条，其余记入 `findings_omitted`）；`0` 关闭 |
 | `PAPERCONAN_MAX_TOTAL_FINDINGS` | `5000` | 全部 block 合计 finding 上限（防病态语料把 `scan.json` / `report.html` 撑到 GB 级）；`0` 关闭 |
-| `PAPERCONAN_MAX_EVIDENCE_ROWS` | `50` | 单条 evidence 片段最多行数 |
+| `PAPERCONAN_MAX_EVIDENCE_ROWS` | `20` | 单条 evidence 片段最多行数 |
 | `PAPERCONAN_MAX_EVIDENCE_COLS` | `30` | 单条 evidence 片段最多列数 |
+| `PAPERCONAN_MAX_FULL_EVIDENCE_CELLS` | `200000` | `explain --full` 回读证据窗口的单元格预算 |
+| `PAPERCONAN_FULL_EVIDENCE_ROW_LIMIT` | `500` | `explain --full` 终端文本的显示行数上限 |
 | `PAPERCONAN_MAX_PAPER_MB` | `1500` | `fetch` 下载/解压到一个 paper 目录的总量上限 |
 | `PAPERCONAN_MAX_IMAGE_MB` | `100` | 单个图像资产读取前的文件大小上限 |
 | `PAPERCONAN_MAX_IMAGE_PIXELS` | `100000000` | 单图或单个 PDF 渲染页的解码像素上限 |
