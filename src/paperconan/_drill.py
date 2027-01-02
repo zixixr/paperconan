@@ -24,8 +24,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._workflow import (_SEVERITY_RANK, _block_seed, _build_clusters,
-                        _cross_sheet_seed, _iter_raw_findings)
+from ._workflow import _SEVERITY_RANK, _build_clusters, _raw_seed_pairs
 
 # Kept generous: these are read straight into a reviewer's context, and the
 # limit exists to bound a pathological scan, not to curate.
@@ -64,7 +63,7 @@ def _clusters_of(scan: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, 
     fails to reach the reader. Discarding it here made `overview` print an empty
     `limitations` list on a scan where thousands of findings had been dropped.
     """
-    return _build_clusters(scan, max_clusters=10**9)
+    return _build_clusters(scan, max_clusters=10**9, with_verdict=True)
 
 
 def _families(cluster: dict[str, Any]) -> list[str]:
@@ -73,6 +72,14 @@ def _families(cluster: dict[str, Any]) -> list[str]:
         if seed["kind"] and seed["kind"] not in seen:
             seen.append(seed["kind"])
     return seen
+
+
+def _all_matched_drop_rule(cluster: dict[str, Any]) -> bool:
+    """Every finding here matched a prefilter drop rule (see `matched_drop_rule`).
+    One finding that did not -- kept, downweighted, demoted by another guard, or
+    demoted with no recorded reason -- keeps the panel out of this adjustment."""
+    seeds = cluster["seeds"]
+    return bool(seeds) and all(s.get("matched_drop_rule") for s in seeds)
 
 
 # ---------- L1 ----------
@@ -111,6 +118,13 @@ def _merge_panels(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
     panels = list(merged.values())
     panels.sort(key=lambda c: (
         _SEVERITY_RANK.get(c["strongest_raw_severity"], 3),
+        # Ranking is on the detector's severity, frozen before the profile ran, so a
+        # panel whose every finding a prefilter drop rule had matched still took its
+        # slot on those findings. It now sorts after the panels of its band that did
+        # not. Severity stays ahead of the verdict because the filter can be wrong.
+        # This is the order `_interleave_by_family` receives; it round-robins kinds,
+        # so the printed position also depends on which other kinds are present.
+        _all_matched_drop_rule(c),
         -c["n_high_seeds"],
         -len(c["seeds"]),
         c["cluster_id"],
@@ -119,30 +133,25 @@ def _merge_panels(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _interleave_by_family(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Round-robin the ranked list across finding families.
+    """Cycle through families within a severity and prefilter band."""
+    from collections import deque
+    from itertools import groupby
 
-    Ranking on severity then high-count alone lets one family own the page: a
-    block where a single kind hits the per-block cap contributes 150 high
-    findings, which outranks a six-row exactly-duplicated column. Measured on a
-    real paper, that pushed the duplicated columns the report was about to rank
-    25-47, past the default page.
+    def band(panel):
+        return panel["strongest_raw_severity"], _all_matched_drop_rule(panel)
 
-    A family saturating one block is evidence about that family, not about the
-    paper. Taking one block from each family in turn keeps the strongest of every
-    kind on the first page while preserving the existing order within a family.
-    Deterministic: families are visited in the order they first appear in the
-    already-deterministic ranking.
-    """
-    buckets: dict[str, list[dict[str, Any]]] = {}
-    for cluster in clusters:
-        families = _families(cluster)
-        buckets.setdefault(families[0] if families else "?", []).append(cluster)
-
-    out: list[dict[str, Any]] = []
-    while any(buckets.values()):
-        for queue in buckets.values():
+    out = []
+    for _, panels in groupby(clusters, key=band):
+        buckets = {}
+        for panel in panels:
+            families = _families(panel)
+            buckets.setdefault(families[0] if families else "?", deque()).append(panel)
+        active = deque(buckets.values())
+        while active:
+            queue = active.popleft()
+            out.append(queue.popleft())
             if queue:
-                out.append(queue.pop(0))
+                active.append(queue)
     return out
 
 
@@ -198,7 +207,10 @@ def sheets(scan: dict[str, Any]) -> dict[str, Any]:
         for fk, sk in (("file", "sheet"), ("file_a", "sheet_a"), ("file_b", "sheet_b")):
             sheet = rec.get(sk)
             if sheet:
-                with_findings.add((rec.get(fk) or rec.get("file"), sheet))
+                file = rec.get(fk) or rec.get("file")
+                if rec.get("file_a") != rec.get("file_b") and fk != "file":
+                    sheet = sheet.removeprefix(f"{file}::")
+                with_findings.add((file, sheet))
 
     for cluster in clusters:
         _note(cluster)
@@ -266,6 +278,8 @@ def overview(scan: dict[str, Any], *,
             "strongest": cluster["strongest_raw_severity"],
             "signals": len(cluster["seeds"]),
             "high": cluster["n_high_seeds"],
+            "matched_drop_rule": sum(1 for s in cluster["seeds"]
+                                     if s.get("matched_drop_rule")),
             "families": _families(cluster),
         })
 
@@ -293,6 +307,7 @@ def overview(scan: dict[str, Any], *,
             "scan_incomplete": seeding.get("scan_incomplete", False),
             "detector_caps_reported": seeding.get("detector_caps_reported", False),
             "complete": not limitations,
+            "routing_complete": seeding["routing_complete"] and not hidden,
             "limitations": limitations,
         },
     }
@@ -413,25 +428,7 @@ def _match_raw_finding(scan: dict[str, Any], seed: dict[str, Any]) -> dict[str, 
     demoted. Walking the same order and applying the same suffix rule makes the
     id mean here exactly what it means in the packet.
     """
-    want = seed["seed_id"]
-    seen: dict[str, int] = {}
-
-    def disambiguated(base: str) -> str:
-        # Same rule as _build_clusters, and the counter spans both passes because
-        # that is one list there.
-        if base in seen:
-            seen[base] += 1
-            return f"{base}#{seen[base]}"
-        seen[base] = 0
-        return base
-
-    for blk, group, f in _iter_raw_findings(scan):
-        if disambiguated(_block_seed(blk, group, f)["seed_id"]) == want:
-            return f
-    for f in scan.get("cross_sheet_findings") or []:
-        if disambiguated(_cross_sheet_seed(f)["seed_id"]) == want:
-            return f
-    return None
+    return next((f for key, f in _raw_seed_pairs(scan) if key == seed["seed_id"]), None)
 
 
 # Fields that are presentation or bookkeeping rather than the finding's own
@@ -484,26 +481,27 @@ def _reread_evidence(scan: dict[str, Any], seed: dict[str, Any],
     complete: a reader who asked for everything and got a subset would take the
     subset for the block.
     """
-    from ._audit import (_FULL_EV_CELLS, _block_evidence, header_for,
+    from ._audit import (_MAX_FILE_BYTES, _FULL_EV_CELLS, _block_evidence, header_for,
                          load_table)
 
     in_dir = scan.get("input_dir")
     if not in_dir:
         return {"unavailable": "this scan records no input_dir, so the source "
                                "data cannot be located"}
-    path = os.path.join(in_dir, seed.get("file") or "")
+    name = seed.get("file") or ""
+    root = os.path.realpath(in_dir)
+    path = os.path.join(root, name)
+    if name != os.path.basename(name) or os.path.dirname(os.path.realpath(path)) != root:
+        return {"unavailable": "source path outside the scan directory"}
     if not os.path.isfile(path):
         return {"unavailable": f"source file not found at {path}; it moved or the "
                                f"scan was copied away from its inputs"}
     try:
-        sheets = load_table(path)
-    except Exception as exc:                       # noqa: BLE001 - reported, not raised
-        return {"unavailable": f"{type(exc).__name__} reading {path}: {exc}"}
-
-    sheet = sheets.get(seed.get("sheet"))
-    if sheet is None:
-        return {"unavailable": f"sheet {seed.get('sheet')!r} is not in {path} now"}
-
+        st = os.stat(path)
+    except OSError as exc:
+        return {"unavailable": str(exc)}
+    if st.st_size > _MAX_FILE_BYTES:
+        return {"unavailable": "source exceeds PAPERCONAN_MAX_FILE_MB"}
     rows = _span(seed.get("block_rows"))
     cols = _span(seed.get("block_cols"))
     if rows is None or cols is None:
@@ -526,15 +524,20 @@ def _reread_evidence(scan: dict[str, Any], seed: dict[str, Any],
             continue
         if "size" not in rec:
             break
-        try:
-            st = os.stat(path)
-        except OSError:
-            break
         if st.st_size != rec["size"] or st.st_mtime_ns != rec.get("mtime_ns"):
             return {"unavailable": f"{os.path.basename(path)} has changed since the "
                                    f"scan (size or timestamp differs); its cells no "
                                    f"longer correspond to this finding"}
         break
+
+    try:
+        sheets = load_table(path)
+    except Exception as exc:                       # noqa: BLE001 - reported, not raised
+        return {"unavailable": f"{type(exc).__name__} reading {path}: {exc}"}
+
+    sheet = sheets.get(seed.get("sheet"))
+    if sheet is None:
+        return {"unavailable": f"sheet {seed.get('sheet')!r} is not in {path} now"}
 
     if sheet.nrows < r1:
         return {"unavailable": f"{seed.get('sheet')!r} in {path} now has "

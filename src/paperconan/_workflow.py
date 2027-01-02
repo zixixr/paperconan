@@ -26,6 +26,7 @@ import shutil
 from typing import Any
 
 from ._finding_groups import BLOCK_FINDING_GROUPS
+from ._profiles import matched_drop_rule
 
 # 2: envelope requires source_finding_refs; coverage replaced `omitted_reason`
 #    with `limitations` and gained scan_status / scan_incomplete / coverage_complete.
@@ -34,7 +35,7 @@ from ._finding_groups import BLOCK_FINDING_GROUPS
 SCHEMA_VERSION = 2
 # Bumped whenever seeding, clustering or coverage semantics change, so artifacts
 # from an older policy are never silently compared against a newer one.
-WORKFLOW_POLICY_VERSION = 1
+WORKFLOW_POLICY_VERSION = 2
 NUMERIC_CANONICALIZATION_VERSION = 1
 # Detector result caps, compute budgets and candidate-pool caps now record into
 # ScanCoverage. Many resource caps still do not, and no exhaustive list is
@@ -320,9 +321,14 @@ def _cluster_key(seed: dict[str, Any]) -> tuple:
     )
 
 
-def _build_clusters(scan: dict[str, Any], max_clusters: int) -> tuple[list[dict], dict]:
-    seeds = [_block_seed(blk, group, f) for blk, group, f in _iter_raw_findings(scan)]
-    seeds += [_cross_sheet_seed(f) for f in scan.get("cross_sheet_findings", []) or []]
+def _seed_pairs(scan, with_verdict=False):
+    """Use the same encounter order and collision suffixes in packets and reports."""
+    pairs = [(_block_seed(blk, group, f), f) for blk, group, f in _iter_raw_findings(scan)]
+    pairs += [(_cross_sheet_seed(f), f) for f in scan.get("cross_sheet_findings", []) or []]
+    if with_verdict:
+        for seed, f in pairs:
+            seed["matched_drop_rule"] = matched_drop_rule(f)
+    seeds = [seed for seed, _f in pairs]
 
     # Disambiguate rather than refuse. Raising here was the wrong call: real
     # supplements do collide — a locator that cannot separate two findings is a
@@ -341,6 +347,27 @@ def _build_clusters(scan: dict[str, Any], max_clusters: int) -> tuple[list[dict]
         else:
             seen[base] = 0
 
+    return pairs, collisions
+
+
+def _raw_seed_pairs(scan):
+    pairs, _ = _seed_pairs(scan)
+    for seed, finding in pairs:
+        yield seed["seed_id"], finding
+
+
+def _build_clusters(scan: dict[str, Any], max_clusters: int, *,
+                    with_verdict: bool = False) -> tuple[list[dict], dict]:
+    """Seeds grouped into clusters, ranked.
+
+    `with_verdict` is for the reading layer. It records on each seed whether the
+    display profile demoted that finding on a prefilter drop rule, which depends on
+    the profile;
+    workflow packets are built without it, so they stay independent of the display
+    profile.
+    """
+    pairs, collisions = _seed_pairs(scan, with_verdict)
+    seeds = [seed for seed, _ in pairs]
     grouped: dict[tuple, list[dict]] = {}
     for seed in seeds:
         grouped.setdefault(_cluster_key(seed), []).append(seed)
@@ -419,6 +446,15 @@ def _describe_scan_limitation(entry: Any) -> str:
     return text
 
 
+def signal_count(scan, family):
+    records = scan.get(family) or []
+    if family == "digit_distribution":
+        return sum(bool(d.get("fdr_significant", d.get("p", 1) < 1e-6)) for d in records)
+    if family == "decimal_endings":
+        return sum(bool(d.get("top")) for d in records)
+    return len(records)
+
+
 def _coverage_for(scan, seeds, clusters, omitted, max_clusters) -> dict[str, Any]:
     limitations: list[str] = []
 
@@ -458,9 +494,8 @@ def _coverage_for(scan, seeds, clusters, omitted, max_clusters) -> dict[str, Any
             )
 
     unseeded = {
-        family: len(scan.get(family) or [])
-        for family in _UNSEEDED_FAMILIES
-        if scan.get(family)
+        family: count for family in _UNSEEDED_FAMILIES
+        if (count := signal_count(scan, family))
     }
     for family, count in unseeded.items():
         limitations.append(
@@ -487,6 +522,8 @@ def _coverage_for(scan, seeds, clusters, omitted, max_clusters) -> dict[str, Any
     # Deliberately not an enumeration: a list here goes stale the moment a cap
     # is wired, which is how an earlier version of this text came to name
     # coverage the code did not have.
+    # Distinguish gaps in the recorded results from unknown detector coverage.
+    routing_complete = not limitations
     if not DETECTOR_CAPS_REPORTED:
         limitations.append(
             "some detector caps are still not reported: a detector that skipped a "
@@ -505,6 +542,7 @@ def _coverage_for(scan, seeds, clusters, omitted, max_clusters) -> dict[str, Any
         "scan_incomplete": scan_incomplete,
         "families_not_seeded": unseeded,
         "coverage_complete": not limitations,
+        "routing_complete": routing_complete,
         "limitations": limitations,
         # Known blind spot, stated rather than implied. Result caps, compute
         # budgets and candidate-pool caps now record through ScanCoverage. Not

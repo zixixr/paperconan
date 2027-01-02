@@ -601,6 +601,10 @@ def _visible_scan_findings(scan: dict[str, Any]) -> list[dict[str, Any]]:
         item for item in _all_findings(scan)
         if str(item["finding"].get("profile_action") or "").lower() != "hidden"
     ]
+    from ._workflow import _raw_seed_pairs
+    ids = {id(f): key for key, f in _raw_seed_pairs(scan)}
+    for item in visible:
+        item["seed_id"] = ids.get(id(item["finding"]))
     return sorted(visible, key=_finding_score)
 
 
@@ -623,7 +627,8 @@ def _finding_matches_ref(item: dict[str, Any], ref: dict[str, Any]) -> bool:
     if ref.get("rule"):
         checks.append(str(ref["rule"]) in str(f.get("rule") or ""))
     if ref.get("finding_id"):
-        checks.append(str(ref["finding_id"]) == str(f.get("finding_id")))
+        checks.append(any(str(ref["finding_id"]) == str(key)
+                          for key in (f.get("finding_id"), item.get("seed_id")) if key))
     return bool(checks) and all(checks)
 
 

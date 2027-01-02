@@ -132,7 +132,7 @@ def test_coverage_names_families_it_does_not_seed(tmp_path):
     data = tmp_path / "data"
     # digit_distribution fires on this shape and is not seeded by Phase 1
     rows = ["sample,value"] + [
-        f"s{i},{round(0.1234567 + i * 0.0173219, 7)}" for i in range(40)
+        f"s{i},{i}.123457" for i in range(40)
     ]
     data.mkdir(parents=True, exist_ok=True)
     (data / "d.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
