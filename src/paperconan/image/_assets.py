@@ -93,7 +93,7 @@ def _image_mb_limit_label() -> str:
     return raw if raw is not None else f"{_MAX_IMAGE_MB:g}"
 
 
-def _load_pillow(max_image_pixels: int):
+def _load_pillow():
     try:
         from PIL import Image, ImageOps
     except ImportError as exc:
@@ -871,7 +871,7 @@ def _record_image(
             )
     if artifact_budget is None:
         raise ValueError("image artifact budget is required")
-    Image, ImageOps = _load_pillow(max_image_pixels)
+    Image, ImageOps = _load_pillow()
     source_stat = os.fstat(source_fd) if source_fd is not None else source.stat()
     if source_stat.st_size > max_image_bytes:
         raise ValueError(
@@ -920,6 +920,12 @@ def _record_image(
             os.lseek(native_temp_fd, 0, os.SEEK_SET)
             with os.fdopen(os.dup(native_temp_fd), "rb") as source_fh:
                 with Image.open(source_fh) as image:
+                    width, height = image.size
+                    if width * height > max_image_pixels:
+                        raise ValueError(
+                            f"{source.name}: exceeds "
+                            f"PAPERCONAN_MAX_IMAGE_PIXELS={max_image_pixels}"
+                        )
                     frame_count = int(getattr(image, "n_frames", 1))
                     if frame_count != 1:
                         raise ValueError(
@@ -927,12 +933,6 @@ def _record_image(
                             "truncated; export each frame as a separate image"
                         )
                     exif_orientation = int(image.getexif().get(274, 1) or 1)
-                    width, height = image.size
-                    if width * height > max_image_pixels:
-                        raise ValueError(
-                            f"{source.name}: exceeds "
-                            f"PAPERCONAN_MAX_IMAGE_PIXELS={max_image_pixels}"
-                        )
                     display_image = ImageOps.exif_transpose(image)
                     try:
                         os.lseek(preview_temp_fd, 0, os.SEEK_SET)

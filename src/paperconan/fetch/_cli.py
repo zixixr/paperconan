@@ -29,7 +29,7 @@ def _print_table(cands):
         print(f"[{c['cand_id']}] {c['source']:8} tabular={ntab}/{c.get('all_files_count','?')} "
               f"{' '.join(flags):20} {c.get('title','')[:60]}")
         if ntab == 0:
-            print("    (no .xlsx/.csv/.tsv files in this dataset)")
+            print("    (no .xlsx/.xls/.xlsm/.xlsb/.csv/.tsv files in this dataset)")
 
 
 def fetch_main(argv):

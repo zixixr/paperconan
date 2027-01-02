@@ -171,8 +171,9 @@ def _jaccard(a, b):
 
 
 def match_signals(cand, paper):
-    related = set(cand.get("related_dois") or [])
-    doi_in_related = bool(paper.get("doi") and paper["doi"] in related)
+    related = {d.strip().casefold() for d in [*(cand.get("related_dois") or []), cand.get("doi")]
+               if isinstance(d, str) and d.strip()}
+    doi_in_related = bool(paper.get("doi") and paper["doi"].strip().casefold() in related)
     title_overlap = None
     if paper.get("title"):
         title_overlap = round(_jaccard(_tokens(paper["title"]), _tokens(cand.get("title"))), 3)

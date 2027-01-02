@@ -38,6 +38,14 @@ def tables_to_sheets(stem, labeled_tables):
     remaining = _MAX_CELLS
     sheets = {}
     for label, table in labeled_tables:
+        if hasattr(table, "extract"):
+            # pdfplumber creates a rectangular layout, including missing cells.
+            width = len({cell[0] for cell in table.cells})
+            height = len({cell[1] for cell in table.cells})
+            if width * height > remaining:
+                sheets[f"{stem}!{label}"] = None
+                continue
+            table = table.extract()
         rows = []
         width = 0
         for row in table or ():
@@ -83,7 +91,7 @@ def load_pdf_tables(path):
         ) from e
 
     with pdfplumber.open(path) as pdf:
-        tables = ((f"p{pi}_t{ti}", table.extract())
+        tables = ((f"p{pi}_t{ti}", table)
                   for pi, page in enumerate(pdf.pages, start=1)
                   for ti, table in enumerate(page.find_tables(), start=1))
         return tables_to_sheets(_stem(path), tables)

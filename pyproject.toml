@@ -80,7 +80,7 @@ Homepage = "https://github.com/zixixr/paperconan"
 Issues = "https://github.com/zixixr/paperconan/issues"
 
 [project.scripts]
-paperconan = "paperconan._audit:main"
+paperconan = "paperconan._cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -3,7 +3,7 @@
 A Sheet replaces the legacy {sheet: list[list]} representation. Numeric cells
 live in a dense float64 array (NaN = empty-or-non-numeric); non-numeric cells
 (text, dates, bools) live in a sparse dict; integer-typed cells are tracked in a
-sparse set so evidence keeps int-vs-float fidelity. The reconstruction rule in
+boolean mask so evidence keeps int-vs-float fidelity. The reconstruction rule in
 `cell()` reproduces the original value exactly for every accessor and the
 evidence builder.
 """
@@ -15,8 +15,8 @@ import numpy as np
 def _coerce_text_number(s):
     """A numeral held as text -> int/float; anything else back unchanged.
 
-    Mirrors paperconan._audit._coerce_cell WITHOUT importing it (avoid a cycle),
-    including its refusal of non-finite values: `numeric` spells "no number here"
+    Shared by workbook, delimited and document readers. Large integer text
+    stays text to preserve its digits. For non-finite input, `numeric` spells "no number here"
     as NaN and `cell()` promises the source value back, so "NaN"/"Infinity" stay
     text rather than becoming a value the Sheet cannot represent."""
     t = s.strip()
@@ -73,7 +73,7 @@ class Sheet:
         ncols = max((len(r) for r in rows), default=0)
         numeric = np.full((nrows, ncols), np.nan, dtype=float)
         text = {}
-        ints = set()
+        ints = np.zeros(numeric.shape, dtype=bool)
         for r, row in enumerate(rows):
             for c, v in enumerate(row):
                 if isinstance(v, str):
@@ -87,7 +87,7 @@ class Sheet:
                 if _is_num(v):
                     numeric[r, c] = float(v)
                     if isinstance(v, int):
-                        ints.add((r, c))
+                        ints[r, c] = True
                 elif v is not None:
                     text[(r, c)] = v
         return cls(nrows, ncols, numeric, text, ints)
@@ -101,7 +101,7 @@ class Sheet:
                 # are JSON-serialized, and np.float64 would either fail json.dump
                 # or (with default=str) drift to a quoted string vs the legacy
                 # Python-float output. int_mask preserves int-vs-float fidelity.
-                return int(v) if (r, c) in self._ints else float(v)
+                return int(v) if self._ints[r, c] else float(v)
         return self._text.get((r, c))
 
     def block(self, r0, r1, c0, c1):

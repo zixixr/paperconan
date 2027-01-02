@@ -189,7 +189,8 @@ def inspect_ooxml_formula_cache(
             with zf.open(member) as stream:
                 stack = []
                 for event, elem in ET.iterparse(
-                    stream, events=("start", "end")
+                    _BoundedXmlReader(stream, member=member, byte_limit=_formula_metadata_bytes()),
+                    events=("start", "end")
                 ):
                     if event == "start":
                         stack.append(elem)

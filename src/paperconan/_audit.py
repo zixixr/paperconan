@@ -20,7 +20,6 @@ What it detects (numeric patterns requiring contextual review):
 Dependencies: openpyxl, numpy, scipy
 """
 from __future__ import annotations
-import argparse
 import csv as _csv
 import datetime
 import glob
@@ -196,21 +195,31 @@ def _fill_sheet_from_rows(rows_iter, mr, mc, loaded):
     consumed, ncols == max row width seen (trailing all-empty rows/cols are kept as
     NaN padding, not trimmed). `mr`/`mc` are only the pre-allocation hint; the array
     grows on demand if a reader under-declares dimensions."""
-    numeric = np.full((mr, mc), np.nan, dtype=float) if (mr and mc) else np.empty((0, 0))
+    limit = _MAX_CELLS - loaded
+    if mr * mc > limit:
+        return None, mr * mc
+    numeric = np.full((mr, mc), np.nan)
+    ints = np.zeros(numeric.shape, dtype=bool)
     text = {}
-    ints = set()
-    r = 0                                        # rows consumed (== final nrows)
-    cells = 0
-    max_w = 0                                    # max row width seen (== final ncols)
-    oversized = False
+    r = max_w = cells = 0
     for row in rows_iter:
-        if r >= numeric.shape[0]:                # reader under-reported rows: grow by one
-            grow = np.full((1, numeric.shape[1]), np.nan)
-            numeric = np.vstack([numeric, grow]) if numeric.size or numeric.shape[1] else grow
         width = len(row)
-        if width > numeric.shape[1]:             # row wider than declared: grow columns
-            pad = np.full((numeric.shape[0], width - numeric.shape[1]), np.nan)
-            numeric = np.hstack([numeric, pad]) if numeric.shape[1] else pad
+        max_w = max(max_w, width)
+        cells = (r + 1) * max_w
+        if cells > limit:
+            return None, cells
+        height, cols = numeric.shape
+        if r >= height or width > cols:
+            new_cols = max(cols, width)
+            new_rows = max(height, min(max(2 * height, r + 1), limit // max(1, new_cols)))
+            if new_rows * new_cols > limit:
+                new_rows, new_cols = r + 1, max_w
+            shape = (new_rows, new_cols)
+            grown = np.full(shape, np.nan)
+            flags = np.zeros(shape, dtype=bool)
+            grown[:r, :min(cols, max_w)] = numeric[:r, :max_w]
+            flags[:r, :min(cols, max_w)] = ints[:r, :max_w]
+            numeric, ints = grown, flags
         for c, v in enumerate(row):
             if isinstance(v, str):
                 # A workbook cell can hold a numeral as text. The CSV and PDF/DOCX
@@ -223,29 +232,11 @@ def _fill_sheet_from_rows(rows_iter, mr, mc, loaded):
             if is_num(v):
                 numeric[r, c] = float(v)
                 if isinstance(v, int) and not isinstance(v, bool):
-                    ints.add((r, c))
+                    ints[r, c] = True
             elif v is not None:
                 text[(r, c)] = v
-        if width > max_w:
-            max_w = width
-        cells += width
-        if loaded + cells > _MAX_CELLS:          # per-file cumulative budget — bail mid-stream
-            oversized = True
-            break
         r += 1
-    if oversized:
-        return None, cells
-    # Trim to the geometry Sheet.from_rows would produce: nrows == rows consumed,
-    # ncols == max(len(row)). (numeric may be larger if the reader over-declared.)
-    n_rows, n_cols = r, max_w
-    if n_rows and n_cols:
-        numeric = numeric[:n_rows, :n_cols]
-    else:
-        numeric = np.full((n_rows, n_cols), np.nan, dtype=float)
-    text = {(rr, cc): val for (rr, cc), val in text.items()
-            if rr < n_rows and cc < n_cols}
-    ints = {(rr, cc) for (rr, cc) in ints if rr < n_rows and cc < n_cols}
-    return Sheet(numeric.shape[0], numeric.shape[1], numeric, text, ints), cells
+    return Sheet(r, max_w, numeric[:r, :max_w], text, ints[:r, :max_w]), cells
 
 
 def _load_workbook_openpyxl(path):
@@ -262,7 +253,7 @@ def _load_workbook_openpyxl(path):
         mr, mc = ws.max_row or 0, ws.max_column or 0
         # Skip a sheet that is too big on its own, OR once this file's cumulative cell budget is
         # spent (a many-sheet workbook materialized at once OOMs even if each sheet is under cap).
-        if loaded >= _MAX_CELLS or (mr and mc and mr * mc > _MAX_CELLS):
+        if loaded >= _MAX_CELLS or (mr and mc and mr * mc > _MAX_CELLS - loaded):
             out[s] = None
             continue
         sheet, cells = _fill_sheet_from_rows(ws.iter_rows(values_only=True), mr, mc, loaded)
@@ -310,13 +301,13 @@ def _load_workbook_calamine(path):
         # allocate millions of cells just to be discarded — that materialization is
         # what OOMs in prod. `height` × `width` matches to_python(skip_empty_area=False).
         h, w = sh.height, sh.width
-        if loaded >= _MAX_CELLS or (h and w and h * w > _MAX_CELLS):
+        if loaded >= _MAX_CELLS or (h and w and h * w > _MAX_CELLS - loaded):
             out[name] = None
             continue
         rows = sh.to_python(skip_empty_area=False)
         mr = len(rows)
         mc = max((len(row) for row in rows), default=0)
-        if loaded >= _MAX_CELLS or (mr and mc and mr * mc > _MAX_CELLS):
+        if loaded >= _MAX_CELLS or (mr and mc and mr * mc > _MAX_CELLS - loaded):
             out[name] = None
             continue
         norm = ([_calamine_cell(v) for v in row] for row in rows)
@@ -376,6 +367,8 @@ def load_csv_rows(path, delimiter):
     if oversized:
         return {stem: None}
     maxc = max((len(r) for r in rows), default=0)
+    if len(rows) * maxc > _MAX_CELLS:
+        return {stem: None}
     for r in rows:
         if len(r) < maxc:
             r.extend([None] * (maxc - len(r)))
@@ -890,9 +883,9 @@ def detect_relations(sheet, r0, r1, c0, c1, header):
                     ratio_emitted = True
             # mirror: x + y == constant
             csum = x + y
-            if n >= 5 and np.std(csum) < tol:
+            if n >= 5:
                 K = float(np.mean(csum))
-                if abs(K) > tol:
+                if abs(K) > tol and _allclose_rowwise(csum, np.full_like(csum, K)):
                     findings.append(dict(kind="sum_constant", col_a=header[ci - c0], col_b=header[cj - c0],
                                          col_a_idx=ci, col_b_idx=cj, n=n, sum=K,
                                          severity="high",
@@ -929,28 +922,22 @@ def detect_relations(sheet, r0, r1, c0, c1, header):
             # copy-then-shift fingerprint; two independent columns do not hold a fixed offset
             # over a long contiguous run. Guarded to non-trivial offsets and long runs only.
             if n >= 24:
-                # Scale-relative run detection on the raw diff (a fixed decimal round would be
-                # inert on small-magnitude data — the exact regime `tol` above was written for).
-                best_len = cur_len = 1
-                best_val = float(diff[0])
-                for t in range(1, len(diff)):
-                    if abs(diff[t] - diff[t - 1]) < tol:
-                        cur_len += 1
-                    else:
-                        if cur_len > best_len:
-                            best_len, best_val = cur_len, float(diff[t - 1])
-                        cur_len = 1
-                if cur_len > best_len:
-                    best_len, best_val = cur_len, float(diff[-1])
+                # Anchor each run at its first offset so small adjacent changes
+                # cannot accumulate. A remote row cannot set this run's tolerance.
+                best_start = start = 0
+                best_len = 1
+                row_tol = 1e-9 * np.maximum(np.maximum(np.abs(x), np.abs(y)), 1e-300)
+                for t in range(1, n):
+                    if abs(diff[t] - diff[start]) > min(row_tol[t], row_tol[start]):
+                        start = t
+                    if t - start + 1 > best_len:
+                        best_start, best_len = start, t - start + 1
                 run_floor = max(20, int(round(0.5 * n)))
-                col_hp = sum(1 for v in x if _sig_frac_digits(v) >= 2) >= 0.6 * len(x)
-                # The benign case to exclude is a run shifted by a small WHOLE number on
-                # low-precision data (e.g. B = A + 5). Test that scale-relatively (tol), so a
-                # genuine small-magnitude offset like 3e-14 is not mistaken for "integer 0".
-                off_is_small_integer = abs(best_val - round(best_val)) < tol and abs(round(best_val)) >= 1
-                non_trivial_offset = (not off_is_small_integer) or col_hp
-                if (best_len >= run_floor and best_len < n
-                        and abs(best_val) > tol and non_trivial_offset):
+                best_val = float(diff[best_start])
+                run_tol = row_tol[best_start]
+                whole = abs(best_val - round(best_val)) < run_tol and abs(round(best_val)) >= 1
+                if (run_floor <= best_len < n and abs(best_val) > run_tol
+                        and (not whole or sum(_sig_frac_digits(v) >= 2 for v in x) >= 0.6 * n)):
                     findings.append(dict(kind="partial_constant_offset",
                                          col_a=header[ci - c0], col_b=header[cj - c0],
                                          col_a_idx=ci, col_b_idx=cj, n=n,
@@ -2659,6 +2646,23 @@ def _decimal_tail_signature(v, min_tail_digits=5, skip_decimal_digits=1):
     return tail
 
 
+def _tail_entries(grid, min_digits=5, skip=1):
+    for pos, value in grid.items():
+        sig = _decimal_tail_signature(value, min_tail_digits=min_digits, skip_decimal_digits=skip)
+        if sig:
+            yield pos, value, sig
+
+
+def _tail_inverse(entries):
+    inverse = {}
+    for pos, value, sig in entries:
+        bucket = inverse.setdefault(sig, [])
+        # Keep one extra entry to mark a tail too frequent for the pair search.
+        if len(bucket) <= 20:
+            bucket.append((pos, value))
+    return inverse
+
+
 def _detect_decimal_tail_reuse_for_pair(
     ga,
     gb,
@@ -2666,6 +2670,7 @@ def _detect_decimal_tail_reuse_for_pair(
     min_tail_digits=5,
     skip_decimal_digits=1,
     min_matches=8,
+    entries=None, inv=None,
 ):
     """Find one aligned block where values differ but decimal tails are reused.
 
@@ -2673,25 +2678,12 @@ def _detect_decimal_tail_reuse_for_pair(
     cells still share the same (row_delta, col_delta). Grouping by that offset
     distinguishes a copied block from isolated coincidental tail matches.
     """
-    inv = {}
-    for kb, vb in gb.items():
-        sig = _decimal_tail_signature(
-            vb,
-            min_tail_digits=min_tail_digits,
-            skip_decimal_digits=skip_decimal_digits,
-        )
-        if sig:
-            inv.setdefault(sig, []).append((kb, vb))
-
+    if entries is None:
+        entries = _tail_entries(ga, min_tail_digits, skip_decimal_digits)
+    if inv is None:
+        inv = _tail_inverse(_tail_entries(gb, min_tail_digits, skip_decimal_digits))
     by_offset = {}
-    for ka, va in ga.items():
-        sig = _decimal_tail_signature(
-            va,
-            min_tail_digits=min_tail_digits,
-            skip_decimal_digits=skip_decimal_digits,
-        )
-        if not sig:
-            continue
+    for ka, va, sig in entries:
         matches = inv.get(sig) or []
         # A very frequent tail is usually a quantization artifact; do not let it
         # create a combinatorial cloud of weak matches.
@@ -3069,6 +3061,19 @@ def detect_collisions(grids, profile="review", sheets=None):
     findings = []
     keys = list(grids.keys())
     axis_cols = _axis_columns(grids)
+    indexes = {}
+    cache_cells = min(_MAX_CELLS, 200_000)
+
+    def indexed(key):
+        nonlocal cache_cells
+        if key not in indexes:
+            if len(grids[key]) > cache_cells:
+                return None, None
+            cache_cells -= len(grids[key])
+            entries = list(_tail_entries(grids[key]))
+            indexes[key] = entries, _tail_inverse(entries)
+        return indexes[key]
+
     for i in range(len(keys)):
         for j in range(i + 1, len(keys)):
             (fa, sa), (fb, sb) = keys[i], keys[j]
@@ -3100,7 +3105,10 @@ def detect_collisions(grids, profile="review", sheets=None):
             if context:
                 ctx_fields["context"] = context
 
-            if same_pos >= max(6, smaller * 0.15):
+            position_hit = same_pos >= max(6, smaller * 0.15)
+            axis_only = False
+            overlap_fields = ctx_fields.copy()
+            if position_hit:
                 shared = [(k, v) for k, v in ga.items() if k in gb and gb[k] == v]
                 examples = shared[:5]
                 label_context_a = _label_context_for_matches((sheets or {}).get(keys[i]), shared)
@@ -3124,12 +3132,9 @@ def detect_collisions(grids, profile="review", sheets=None):
                 # stray matches off-axis (absolute backstop, so a wide axis can't drag a
                 # real measurement overlap under the ratio). A perfect_dup spans every
                 # column and is excluded above.
-                axis_overlap = (
-                    not same_figure
-                    and ctx_fields["delta"]["pattern"] != "perfect_dup"
-                    and on_axis >= 0.8 * len(shared)
-                    and non_axis_shared <= 3
-                )
+                axis_only = (not same_figure and on_axis >= 0.8 * len(shared)
+                             and non_axis_shared <= 3 and same_pos < smaller)
+                axis_overlap = axis_only and ctx_fields["delta"]["pattern"] != "perfect_dup"
                 if axis_overlap:
                     ctx_fields["axis_overlap"] = True
                     axis_note = ("the bit-identical cells fall on a shared x-axis column "
@@ -3158,7 +3163,17 @@ def detect_collisions(grids, profile="review", sheets=None):
                     **ctx_fields,
                     rule=f"{la} and {lb} share {same_pos}/{smaller} ({same_pos/smaller*100:.0f}%) decimal values at SAME (row,col) across 2 {scope}",
                 ))
-            elif same_val >= max(8, smaller * 0.4):
+            overlap_size = smaller
+            if axis_only:
+                # A shared axis explains the aligned cells, but not a shifted
+                # measurement series. Compare the remaining cells separately.
+                a = [v for (_, c), v in ga.items() if c not in pair_axis]
+                b = [v for (_, c), v in gb.items() if c not in pair_axis]
+                vals_a, vals_b = set(a), set(b)
+                same_val = len(vals_a & vals_b)
+                overlap_size = min(len(a), len(b))
+                overlap_fields["non_axis_cells"] = overlap_size
+            if (not position_hit or axis_only) and same_val >= max(8, overlap_size * 0.4):
                 examples = sorted(list(vals_a & vals_b))[:5]
                 findings.append(dict(
                     kind="cross_sheet_value_overlap",
@@ -3167,11 +3182,11 @@ def detect_collisions(grids, profile="review", sheets=None):
                     sheet_a=la, sheet_b=lb,
                     size_a=size_a, size_b=size_b,
                     shared_value_count=same_val,
-                    fraction_of_smaller=same_val / smaller,
+                    fraction_of_smaller=same_val / overlap_size,
                     examples=examples,
                     severity="low" if same_figure else "medium",
-                    **ctx_fields,
-                    rule=f"{la} and {lb} share {same_val} bit-identical decimal values ({same_val/smaller*100:.0f}% of smaller) across 2 {scope}",
+                    **overlap_fields,
+                    rule=f"{la} and {lb} share {same_val} bit-identical decimal values ({same_val/overlap_size*100:.0f}% of smaller{' non-axis region' if axis_only else ''}) across 2 {scope}",
                 ))
 
             tail_min_matches = max(8, min(20, math.ceil(smaller * 0.03)))
@@ -3179,6 +3194,7 @@ def detect_collisions(grids, profile="review", sheets=None):
                 ga,
                 gb,
                 min_matches=tail_min_matches,
+                entries=indexed(keys[i])[0], inv=indexed(keys[j])[1],
             )
             if tail_reuse:
                 pairs = tail_reuse["pairs"]
@@ -3214,7 +3230,8 @@ def detect_collisions(grids, profile="review", sheets=None):
                     }
                     for ka, kb, va, vb, sig in pairs[:8]
                 ]
-                tail_fields = dict(ctx_fields)
+                tail_fields = dict(overlap_fields)
+                tail_fields.pop("non_axis_cells", None)
                 if same_figure and "context" not in tail_fields:
                     tail_fields["context"] = context
                 tail_benign_reason = low_reason or note_reason
@@ -7849,6 +7866,8 @@ def write_markdown_report(out, path):
     medium = []
     lower = defaultdict(list)
     def push(b, r):
+        if r.get("profile_action") == "hidden":
+            return
         sev = r.get("severity", "low")
         row = dict(file=b["file"], sheet=b["sheet"], block_rows=b["block"]["rows"],
                    kind=r["kind"], rule=r.get("rule", ""), n=r.get("n", r.get("n_cells", "?")))
@@ -7864,7 +7883,7 @@ def write_markdown_report(out, path):
             for r in b.get(group, []) or []:
                 push(b, r)
 
-    csf = out.get("cross_sheet_findings", [])
+    csf = [f for f in out.get("cross_sheet_findings", []) if f.get("profile_action") != "hidden"]
     if csf:
         lines.append(f"## Cross-sheet signals ({len(csf)})\n")
         for cf in csf:
@@ -7921,314 +7940,7 @@ def write_markdown_report(out, path):
         fh.write("\n".join(lines))
 
 
-# Every command lives in one subparser tree. Dispatch has a single rule: a first
-# argument that is not one of these names is the scan target, which is what keeps
-# `paperconan <dir>` working without giving any command its own argv branch.
-SUBCOMMANDS = ("scan", "fetch", "report", "workflow", "sheets", "overview", "drill", "explain")
-
-
-def _add_scan_arguments(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("in_dir", help="Directory with the paper's source data (*.xlsx/*.csv/*.tsv, or *.pdf/*.docx supplements)")
-    ap.add_argument("--out", default=None, help="Output directory (default: <in_dir>/audit)")
-    ap.add_argument("--md", action="store_true",
-                    help="Also write REPORT.md (default: only scan.json + report.html)")
-    ap.add_argument("--no-html", action="store_true",
-                    help="Skip the HTML report (only scan.json, plus REPORT.md if --md)")
-    ap.add_argument("--doi", default=None,
-                    help="Record this paper DOI as scan.json provenance "
-                         "(overrides any paperconan_source.json sidecar)")
-    ap.add_argument("--title", default=None, help="Record this paper title as provenance")
-    ap.add_argument("--profile", choices=("review", "forensic", "triage"),
-                    default="review",
-                    help="False-positive handling profile: review (default), forensic, or triage")
-    ap.add_argument(
-        "--images",
-        action="store_true",
-        help="inventory local/fetched images and render PDF pages into scan.json image_assets",
-    )
-    ap.add_argument(
-        "--image-diagnostics",
-        action="store_true",
-        help="also run optional non-gating deterministic image similarity helpers",
-    )
-    ap.add_argument(
-        "--runtime-metadata",
-        action="store_true",
-        help="record wall-clock scan timestamp and elapsed times "
-             "(omitted by default so scan.json stays byte-reproducible)",
-    )
-
-
-def _run_scan(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    if args.image_diagnostics and not args.images:
-        ap.error("--image-diagnostics requires --images")
-    out_dir = args.out or os.path.join(args.in_dir, "audit")
-    write_html = not args.no_html
-    paper = None
-    if args.doi or args.title:
-        paper = {"doi": args.doi, "title": args.title}
-    from .image import ImageDependencyError
-    try:
-        res = scan_dir(args.in_dir, out_dir, write_md=args.md, write_html=write_html,
-                       paper=paper, profile=args.profile, images=args.images,
-                       image_diagnostics=args.image_diagnostics,
-                       runtime_metadata=args.runtime_metadata)
-    except PaperconanInputError as e:
-        sys.exit(str(e))
-    except ImageDependencyError as e:
-        sys.exit(str(e))
-    outputs = [f"{out_dir}/scan.json"]
-    if write_html:
-        outputs.append(f"{out_dir}/report.html")
-    if args.md:
-        outputs.append(f"{out_dir}/REPORT.md")
-    print("wrote " + ", ".join(outputs))
-    print(f"  files: {res['n_files']}, blocks with findings: {res['n_blocks_with_findings']}")
-    print(f"  digit anomaly sheets: {len(res['digit_distribution'])}, decimal anomaly sheets: {len(res['decimal_endings'])}")
-    if write_html:
-        print(f"\n  → open {out_dir}/report.html in a browser to review findings")
-
-
-def _run_report(args: argparse.Namespace) -> None:
-    import json
-    from ._adjudicated_html import write_adjudicated_report
-
-    try:
-        with open(args.scan_json, encoding="utf-8") as fh:
-            scan = json.load(fh)
-        with open(args.verdict, encoding="utf-8") as fh:
-            verdict = json.load(fh)
-        write_adjudicated_report(
-            scan,
-            verdict,
-            args.out,
-            artifact_dir=os.path.dirname(os.path.abspath(args.scan_json)),
-        )
-    except ValueError as exc:
-        sys.exit(str(exc))
-    print(f"wrote {args.out}")
-
-
-def _run_workflow(args: argparse.Namespace) -> None:
-    from ._workflow import WorkflowError, start_workflow, workflow_status
-
-    try:
-        if args.workflow_cmd == "start":
-            state = start_workflow(args.in_dir, args.out, profile=args.profile,
-                                   force=args.force)
-            print(f"wrote {args.out}/scan.json, {args.out}/states/s000.json, "
-                  f"{args.out}/steps/t000/candidate_packet.json")
-            print(f"  stage: {state['workflow_stage']} · "
-                  f"next: {state['next_action']} → {state['next_artifact_path']}")
-            print(f"  clusters routed: {state['coverage']['clusters_total'] - state['coverage']['clusters_omitted']}"
-                  f" of {state['coverage']['clusters_total']}")
-            for limitation in state["coverage"].get("limitations") or []:
-                print(f"  coverage: {limitation}")
-            return
-        status = workflow_status(args.workflow_dir)
-        print(f"stage: {status['workflow_stage']}")
-        print(f"next: {status['next_action']} → {status['next_artifact_path']}")
-        print(f"route_step: {status['route_step']}/{status['max_route_steps']} · "
-              f"expansion_round: {status['expansion_round']}/{status['max_expansion_rounds']}")
-        print(f"budget_remaining: {status['budget_remaining']}")
-    except (WorkflowError, PaperconanInputError) as exc:
-        sys.exit(str(exc))
-
-
-def _scan_options_section(scan_p: argparse.ArgumentParser) -> str:
-    """The scan parser's own options block, lifted verbatim.
-
-    `paperconan <dir>` is the documented default invocation, so its flags have to
-    stay discoverable from the bare `--help`. Deriving the text from the parser
-    rather than restating it keeps the two from drifting apart.
-    """
-    help_text = scan_p.format_help()
-    marker = "options:"
-    idx = help_text.find(marker)
-    if idx < 0:  # pragma: no cover - argparse always emits an options section
-        return ""
-    body = help_text[idx + len(marker):].rstrip()
-    # -h is already documented on the top-level parser; don't list it twice.
-    kept = [ln for ln in body.split("\n") if not ln.lstrip().startswith("-h, --help")]
-    return "scan options (for `paperconan <in_dir>`):" + "\n".join(kept)
-
-
-def _run_drill_command(args: argparse.Namespace) -> None:
-    import json
-
-    from ._drill import drill, explain, overview, sheets
-    from ._drill_render import (render_drill, render_explain, render_overview,
-                                render_sheets)
-
-    try:
-        with open(args.scan_json, encoding="utf-8") as fh:
-            scan = json.load(fh)
-    except OSError as exc:
-        sys.exit(f"could not read {args.scan_json}: {exc}")
-    except json.JSONDecodeError as exc:
-        sys.exit(f"{args.scan_json} is not valid JSON: {exc}")
-
-    # Valid JSON that is not a scan would otherwise surface as an AttributeError
-    # traceback, or — worse — render as "0 signals", which reads as a clean paper.
-    # `relations_blocks` is required rather than one-of: the workflow artifacts
-    # that sit beside scan.json all carry schema_version, so a looser gate let
-    # `overview states/s000.json` report a quiet paper for a file never scanned.
-    if not isinstance(scan, dict) or not isinstance(scan.get("relations_blocks"), list):
-        detail = ""
-        if isinstance(scan, dict) and scan.get("artifact_type"):
-            detail = f" (this is a workflow {scan['artifact_type']} artifact)"
-        sys.exit(
-            f"{args.scan_json} does not look like a paperconan scan.json"
-            f"{detail}; point at the scan.json written by `paperconan <dir>`"
-        )
-    for key in ("cross_sheet_findings", "image_findings"):
-        if key in scan and not isinstance(scan[key], list):
-            sys.exit(f"{args.scan_json} is malformed: {key} is not a list")
-
-    try:
-        if args.cmd == "sheets":
-            view = sheets(scan)
-            text = render_sheets(view)
-        elif args.cmd == "overview":
-            view = overview(scan, max_locations=args.max_locations)
-            text = render_overview(view)
-        elif args.cmd == "drill":
-            location = int(args.location) if args.location.isdigit() else args.location
-            view = drill(scan, location, kind=args.kind, max_findings=args.max_findings)
-            text = render_drill(view)
-        else:
-            view = explain(scan, args.finding_id, full=args.full)
-            text = render_explain(view)
-    except ValueError as exc:
-        sys.exit(str(exc))
-
-    print(json.dumps(view, ensure_ascii=False, indent=2) if args.json else text)
-
-
-def _build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="paperconan",
-        description=(
-            "Scan a paper's source data (xlsx/csv/tsv, or tables inside "
-            "pdf/docx) for statistical signals and data inconsistencies"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    ap.add_argument("--version", action="version", version=f"paperconan {_version()}")
-    sub = ap.add_subparsers(dest="cmd")
-
-    scan_p = sub.add_parser(
-        "scan",
-        help="scan a directory of source data (the default when no subcommand is given)",
-        description="Scan a paper's source data for statistical signals and data inconsistencies",
-    )
-    _add_scan_arguments(scan_p)
-    # Route usage errors back to the parser the flags actually belong to.
-    scan_p.set_defaults(_parser=scan_p)
-
-    sub.add_parser(
-        "fetch",
-        help="download a paper's supplementary source data",
-        add_help=False,
-    )
-
-    report_p = sub.add_parser(
-        "report",
-        help="render an adjudicated HTML report from scan.json and verdict.json",
-        description="Render an adjudicated HTML report from scan.json and verdict.json",
-    )
-    report_p.add_argument("scan_json", help="Path to paperconan scan.json")
-    report_p.add_argument("--verdict", required=True, help="Path to verdict JSON")
-    report_p.add_argument("--out", required=True, help="Output HTML path")
-
-    wf = sub.add_parser(
-        "workflow",
-        help="deterministic Agent-workflow steps (opt-in; never calls a model)",
-        description=(
-            "Run the deterministic half of the Agent review workflow. These commands "
-            "only produce and validate artifacts; model calls are the skill's job."
-        ),
-    )
-    wf_sub = wf.add_subparsers(dest="workflow_cmd", required=True)
-
-    wf_start = wf_sub.add_parser("start", help="scan and write the DISCOVER artifacts")
-    wf_start.add_argument("in_dir", help="Directory with the paper's source data")
-    wf_start.add_argument("--out", required=True, help="Workflow working directory")
-    wf_start.add_argument("--profile", choices=("review", "forensic", "triage"),
-                          default="review",
-                          help="Display profile for scan.json; workflow seeds always "
-                               "come from the raw pre-profile stream")
-    wf_start.add_argument("--force", action="store_true",
-                          help="Overwrite an existing workflow directory")
-
-    wf_status = wf_sub.add_parser("status", help="print the current stage and budget")
-    wf_status.add_argument("workflow_dir", help="Workflow working directory")
-
-    # Layered read-only views: read a scan one screenful at a time instead of
-    # loading all of it. See skills/paperconan/SKILL.md for the drill protocol.
-    sh = sub.add_parser("sheets", help="list every sheet read, to find the one a figure's data sits in")
-    sh.add_argument("scan_json", help="Path to paperconan scan.json")
-    sh.add_argument("--json", action="store_true", help="print the structure instead of the text")
-
-    ov = sub.add_parser("overview", help="list the locations carrying signal (start here)")
-    ov.add_argument("scan_json", help="Path to paperconan scan.json")
-    ov.add_argument("--max-locations", type=int, default=20,
-                    help="Locations to list (default 20; the rest are reported in coverage)")
-
-    dr = sub.add_parser("drill", help="open one location, or one kind within it")
-    dr.add_argument("scan_json", help="Path to paperconan scan.json")
-    dr.add_argument("location", help="Location number from `overview`, or a cluster id")
-    dr.add_argument("--kind", default=None,
-                    help="List the individual findings of this kind")
-    dr.add_argument("--max-findings", type=int, default=50,
-                    help="Findings to list (default 50; the rest are reported in coverage)")
-
-    ex = sub.add_parser("explain", help="one finding in full, with its evidence table")
-    ex.add_argument("scan_json", help="Path to paperconan scan.json")
-    ex.add_argument("finding_id", help="Finding id from `drill --kind`")
-    ex.add_argument("--full", action="store_true",
-                    help="Re-read the evidence window from the source data "
-                         "instead of the bounded copy stored in the scan")
-
-    for parser in (ov, dr, ex):
-        parser.add_argument("--json", action="store_true",
-                            help="Emit the raw structure instead of formatted text")
-
-    ap.epilog = (
-        "default invocation:\n"
-        "  paperconan <in_dir> [options]   equivalent to `paperconan scan <in_dir>`\n\n"
-        + _scan_options_section(scan_p)
-    )
-    return ap
-
-
-def main(argv: list[str] | None = None) -> None:
-    argv = list(sys.argv[1:] if argv is None else argv)
-
-    # `fetch` keeps its own parser: it owns a large flag surface of its own and
-    # is dispatched straight through, so it is registered above for --help only.
-    if argv and argv[0] == "fetch":
-        from .fetch._cli import fetch_main
-        sys.exit(fetch_main(argv[1:]))
-
-    # The single dispatch rule: anything that is not a subcommand is a scan
-    # target, so `paperconan <dir>` and `paperconan --no-html <dir>` still work.
-    if not argv or argv[0] not in SUBCOMMANDS:
-        if not (argv and argv[0] in ("-h", "--help", "--version")):
-            argv.insert(0, "scan")
-
-    ap = _build_parser()
-    args = ap.parse_args(argv)
-    if args.cmd == "report":
-        _run_report(args)
-        return
-    if args.cmd == "workflow":
-        _run_workflow(args)
-        return
-    if args.cmd in ("sheets", "overview", "drill", "explain"):
-        _run_drill_command(args)
-        return
-    _run_scan(getattr(args, "_parser", ap), args)
+from ._cli import SUBCOMMANDS, main  # noqa: E402,F401
 
 
 if __name__ == "__main__":

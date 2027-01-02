@@ -39,19 +39,23 @@ def _valid_hostname(hostname):
         or len(hostname) - len(hostname.rstrip(".")) > 1
     ):
         return False
+    hostname = hostname.rstrip(".").lower()
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return False
     if ":" in hostname:
         try:
-            ipaddress.IPv6Address(hostname)
+            address = ipaddress.IPv6Address(hostname)
         except ValueError:
             return False
-        return True
+        address = address.ipv4_mapped or address
+        return address.is_global and not address.is_multicast
     try:
-        ipaddress.IPv4Address(hostname)
+        address = ipaddress.IPv4Address(hostname)
     except ValueError:
         pass
     else:
-        return True
-    if hostname.replace(".", "").isdigit():
+        return address.is_global and not address.is_multicast
+    if all(re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)", part) for part in hostname.split(".")):
         return False
     try:
         ascii_hostname = hostname.rstrip(".").encode("idna").decode("ascii")
@@ -401,7 +405,10 @@ def get_text(
     """GET a text resource (HTML/XML) and return the decoded body as str."""
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
-    if max_bytes is not None and (
+    validate_http_url(url, "HTTP request URL is invalid")
+    if max_bytes is None:
+        max_bytes = 8 * 1024 * 1024
+    if (
         isinstance(max_bytes, bool)
         or not isinstance(max_bytes, int)
         or max_bytes < 0
@@ -414,7 +421,7 @@ def get_text(
         h.update(headers)
     req = urllib.request.Request(url, headers=h, method="GET")
     if allowed_origin_keys is None:
-        response = urllib.request.urlopen(req, timeout=timeout)
+        response = open_http(req, timeout=timeout)
     else:
         opener = urllib.request.build_opener(
             _AllowedOriginRedirectHandler(allowed_origin_keys)
@@ -426,8 +433,9 @@ def get_text(
             if not callable(geturl):
                 raise ValueError("text response origin is not allowed")
             _require_allowed_origin(geturl(), allowed_origin_keys)
-        body = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
-        if max_bytes is not None and len(body) > max_bytes:
+        validated_response_url(resp)
+        body = resp.read(max_bytes + 1)
+        if len(body) > max_bytes:
             raise ValueError("text response exceeds byte limit")
         return body.decode("utf-8", "replace")
 

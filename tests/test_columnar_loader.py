@@ -53,7 +53,7 @@ def test_streaming_matches_from_rows(tmp_path):
     assert np.array_equal(np.nan_to_num(streamed.numeric, nan=-123456.5),
                           np.nan_to_num(ref.numeric, nan=-123456.5))
     assert streamed._text == ref._text
-    assert streamed._ints == ref._ints
+    assert (streamed._ints == ref._ints).all()
 
 
 def test_load_csv_returns_sheet(tmp_path):
@@ -88,7 +88,7 @@ def test_calamine_matches_openpyxl(tmp_path):
         if a is not None:
             assert a.nrows == b.nrows and a.ncols == b.ncols
             assert np.array_equal(np.nan_to_num(a.numeric, nan=-1.5e9), np.nan_to_num(b.numeric, nan=-1.5e9))
-            assert a._text == b._text and a._ints == b._ints
+            assert a._text == b._text and (a._ints == b._ints).all()
 
 
 def test_calamine_huge_bounding_box_is_none_not_oom(tmp_path, monkeypatch):

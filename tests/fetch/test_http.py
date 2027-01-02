@@ -190,7 +190,11 @@ def _serve(routes):
     thread.start()
     try:
         host, port = server.server_address
-        yield f"http://{host}:{port}", requests
+        # Permit the in-process test transport while retaining origin checks.
+        valid = _http._valid_hostname
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(_http, "_valid_hostname", lambda name: name == host or valid(name))
+            yield f"http://{host}:{port}", requests
     finally:
         server.shutdown()
         server.server_close()
@@ -879,8 +883,8 @@ def test_get_text_bounded_reader_rejects_oversized_body(monkeypatch):
         "https://www.nature.com/articles/sample",
     )
     monkeypatch.setattr(
-        _http.urllib.request,
-        "urlopen",
+        _http,
+        "open_http",
         lambda req, timeout=None: response,
     )
 
@@ -900,8 +904,8 @@ def test_get_text_allowed_origins_checks_redirect_destination(monkeypatch):
         "https://external.example/articles/sample",
     )
     monkeypatch.setattr(
-        _http.urllib.request,
-        "urlopen",
+        _http,
+        "open_http",
         lambda req, timeout=None: response,
     )
     monkeypatch.setattr(
@@ -1104,8 +1108,8 @@ def test_get_text_allows_relative_redirect_within_allowed_origin():
 
 def test_get_text_generic_call_remains_backward_compatible(monkeypatch):
     monkeypatch.setattr(
-        _http.urllib.request,
-        "urlopen",
+        _http,
+        "open_http",
         lambda req, timeout=None: _StubResponse(b"<html>ok</html>"),
     )
 

@@ -10,11 +10,8 @@ alike, so the context tag is the record of which it was; the other guards record
 strength, and two of them decide on words in headers and sheet names. A downweight
 means worth less, not nothing, and a location holding one is left alone.
 
-Within its severity band a location that matched sorts after its band-mates, and
-severity is compared first because the filter can be wrong. Family interleaving then
-round-robins kinds, so most fixtures here use one kind and the page order is the sort
-order; `test_with_several_kinds_the_move_is_among_its_leading_kind` pins what still
-holds when kinds differ.
+Severity sorts first, followed by whether the panel matched drop rules throughout.
+The reader cycles through families within each of these bands.
 """
 from __future__ import annotations
 
@@ -155,16 +152,16 @@ def test_a_merged_panel_is_judged_on_all_its_findings():
     )
 
 
-def test_with_several_kinds_the_move_is_among_its_leading_kind():
-    """Interleaving files each location under the first kind it lists and round-robins
-    those, so a location that matched can still print ahead of a same-strength location
-    of another kind, or behind a weaker one. What holds is its place among the
-    locations filed under the same leading kind."""
+def test_family_interleaving_preserves_severity_and_drop_order():
     order = _order(_scan(
         _block("A flagged", _dropped(5)),
+        _block("B medium", [_finding(0, severity="medium", kind="exact_linear")]),
+        _block("B kept again", [_finding(i, kind="constant_offset") for i in range(2)]),
         _block("A kept", [_finding(0)]),
         _block("B kept", [_finding(i, kind="constant_offset") for i in range(3)])))
 
+    assert _before(order, "B kept again", "A flagged")
+    assert _before(order, "A flagged", "B medium")
     assert _before(order, "A kept", "A flagged"), (
         f"among its own kind, the location that matched was not moved back: {order}"
     )
