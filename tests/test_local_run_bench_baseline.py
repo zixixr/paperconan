@@ -62,6 +62,9 @@ imported rather than copied so the three benches stay about the same data -- plu
   PLANTED_LOG_RATIO  a gene's replicate stretch scaled by a factor outside the Ct-step powers
                of two, then rounded at the expression precision.
 
+  PLANTED_SHORT_MAJORITY  most of a short count-lattice column scaled into a continuous
+               column; independent cells outside the stretch must protect its recall.
+
 Verdicts, not counts (CLAUDE.md "Freeze a verdict, not a count"): each stratum is the band
 of the column-pair bench's `_verdict` -- silent / partial / pervasive -- over its draws. A
 stratum observed to change band at a neighbouring seed is frozen as either of the two bands it
@@ -70,7 +73,7 @@ straddles (NEAR_GATE below).
 WHAT THIS BENCH CAN SEE is written at TEETH below, as measured; read it before arguing a
 change to one of the detector's gates here.
 
-Regenerate with `nice -n 19 .venv/bin/python -m tests.test_local_run_bench_baseline` from the repository root.
+Regenerate with `python -m tests.test_local_run_bench_baseline` from the repository root.
 No real data. Values come from `random.Random` seeded from SEED below, except the curve tables,
 which the curve bench seeds from its own CV.SEED: re-measuring across seeds means moving both.
 """
@@ -505,6 +508,30 @@ def _measure_log_ratio(segment):
     return _measure_planted_grid("ratio", "rows", segment, "log")
 
 
+PLANTED_SHORT_MAJORITY = ((5, 4), (8, 6), (12, 9))
+
+
+def _short_majority(rng, length, segment):
+    denominator = rng.randint(151, 299)
+    a = [round(rng.randint(1, 200) / denominator, 8) for _ in range(length)]
+    b = [round(rng.uniform(0, 20), 8) for _ in range(length)]
+    start = rng.randrange(length - segment + 1)
+    k = rng.uniform(1.15, 2.4)
+    b[start:start + segment] = [round(v * k, 8) for v in a[start:start + segment]]
+    return a, b, start
+
+
+@functools.lru_cache(maxsize=None)
+def _measure_short_majority(length, segment):
+    rng = random.Random(f"{SEED}:short_majority:{length}:{segment}")
+    draws = []
+    for _ in range(REPEATS):
+        a, b, start = _short_majority(rng, length, segment)
+        draws.append(_found(_local(_pair_sheet(a, b)), "local_ratio_run",
+                            start + 2, start + segment + 1))
+    return CP._verdict(draws)
+
+
 # --- TEETH: what this bench can see, as measured at the committed seed --------------------------
 # The gate changes below were measured before the grid extension. Re-measure the grid strata
 # before attributing these outcomes to them.
@@ -530,6 +557,14 @@ def _measure_log_ratio(segment):
 #                                                     ('offset', 1, 6) silent: a fix for the overcredit
 #                                                     (spec section 9) shows on SANDWICH, and what it
 #                                                     costs shows on the planted side
+
+# Grid-scoring ablations, measured on the grid-extension tables at SEED (one change per line):
+#   no grid scoring: restores the pre-scoring bands of the moved COUNT, SHIFTED rows, LOG rows, COARSE and planted row offset strata.
+#   one-sided coarsening: calibrated rows partial; LOG cols, planted offset rows/6 and grid ratio rows/4, rows/6 silent; grid ratio cols/4 and planted log ratio/6 partial.
+#   no holdout (no exclusion in L1/L2/L3): calibrated rows, LOG cols and planted offset rows/6 silent; grid ratio rows/4 and short-majority (5, 4) partial.
+#   L2 disabled: LOG rows partial.
+#   L3 disabled: COUNT fraction/percent/reference-weight rows and COARSE rows partial; SHIFTED rows and planted offset rows/10 pervasive.
+#   whole-line own search (no holdout search; fixed-parameter holdout kept): LOG cols silent; planted grid ratio rows/4 partial.
 
 # --- frozen tables ----------------------------------------------------------------------------
 # RECORDED, NOT ENDORSED. Regenerate with `python -m tests.test_local_run_bench_baseline` and
@@ -740,29 +775,29 @@ PLANTED_ROWS_BASELINE = {
 }
 
 COUNT_GRID_BASELINE = {
-    ('fraction', 'rows'): ('partial', {'local_offset_run': 'partial'}),
-    ('fraction', 'cols'): ('partial', {'local_offset_run': 'partial'}),
-    ('percent', 'rows'): ('pervasive', {'local_offset_run': 'pervasive', 'local_ratio_run': 'partial'}),
-    ('percent', 'cols'): ('partial', {'local_offset_run': 'partial'}),
+    ('fraction', 'rows'): ('silent', {}),
+    ('fraction', 'cols'): ('silent', {}),
+    ('percent', 'rows'): ('silent', {}),
+    ('percent', 'cols'): ('silent', {}),
     ('calibrated', 'rows'): ('pervasive', {'local_offset_run': 'pervasive'}),
-    ('calibrated', 'cols'): ('partial', {'local_offset_run': 'partial'}),
-    ('reference_weight', 'rows'): ('pervasive', {'local_offset_run': 'pervasive', 'local_ratio_run': 'partial'}),
-    ('reference_weight', 'cols'): ('partial', {'local_offset_run': 'partial'}),
+    ('calibrated', 'cols'): ('silent', {}),
+    ('reference_weight', 'rows'): ('silent', {}),
+    ('reference_weight', 'cols'): ('silent', {}),
 }
 SHIFTED_GRID_BASELINE = {
-    ('shifted', 'rows'): ('pervasive', {'local_offset_run': 'pervasive'}),
+    ('shifted', 'rows'): ('partial', {'local_offset_run': 'partial'}),
 }
 LOG_GRID_BASELINE = {
-    ('log', 'rows'): ('partial', {'local_ratio_run': 'partial'}),
+    ('log', 'rows'): ('silent', {}),
     ('log', 'cols'): ('partial', {'local_ratio_run': 'partial'}),
 }
 COARSE_GRID_BASELINE = {
-    ('coarse', 'rows'): ('pervasive', {'local_offset_run': 'pervasive'}),
-    ('coarse', 'cols'): ('partial', {'local_offset_run': 'partial'}),
+    ('coarse', 'rows'): ('silent', {}),
+    ('coarse', 'cols'): ('silent', {}),
 }
 PLANTED_GRID_OFFSET_BASELINE = {
-    ('rows', 6): ('pervasive', {'local_offset_run': 'pervasive'}),
-    ('rows', 10): ('pervasive', {'local_offset_run': 'pervasive'}),
+    ('rows', 6): ('partial', {'local_offset_run': 'partial'}),
+    ('rows', 10): ('partial', {'local_offset_run': 'partial'}),
     ('cols', 6): ('pervasive', {'local_offset_run': 'pervasive'}),
     ('cols', 10): ('pervasive', {'local_offset_run': 'pervasive'}),
 }
@@ -778,8 +813,16 @@ PLANTED_LOG_RATIO_BASELINE = {
 }
 
 
+PLANTED_SHORT_MAJORITY_BASELINE = {
+    (5, 4): ('pervasive', {'local_ratio_run': 'pervasive'}),
+    (8, 6): ('pervasive', {'local_ratio_run': 'pervasive'}),
+    (12, 9): ('pervasive', {'local_ratio_run': 'pervasive'}),
+}
+
+
 def _tables():
     return {
+        "PLANTED_SHORT_MAJORITY_BASELINE": {g: _measure_short_majority(*g) for g in PLANTED_SHORT_MAJORITY},
         "CURVE_BASELINE": {(lay, d): _measure_curves(lay, d) for lay, d in CV._STRATA},
         "COLUMN_BASELINE": {(f, d): _measure_column_family(f, d) for f in sorted(CP.BENIGN) for d in CP.SIG_FIGURES},
         "MONOTONE_BASELINE": {m: _measure_monotone(*m) for m in MONOTONE},
@@ -806,10 +849,12 @@ def _tables():
 
 
 # Strata observed to change band at a neighbouring seed (SEED and CV.SEED moved together over
-# -5..+5; no other stratum changed band there), each with the two bands it straddles. Its rate
+# -5..+5), each with the two bands it straddles. The grid revision rechecked moved strata;
+# the pre-grid entries retain their earlier measurement. Its rate
 # lies close to a band edge, so a flip between those two is a coin toss rather than a movement;
 # more draws would narrow it, at a running time not worth paying. Falling outside them still
-# fails. Among the pre-grid strata, the planted-row one's misses are the information gate
+# fails. A named kind edge permits that kind to appear from silence without admitting another
+# kind. Among the pre-grid strata, the planted-row one's misses are the information gate
 # refusing four cells, most at a flat end of a curve; the planted-column ones are offsets found
 # on all but a few draws.
 # Other strata lie close to an edge too without having changed band there. Re-measure over the
@@ -819,9 +864,11 @@ NEAR_GATE = {
     "PLANTED_COLUMNS_BASELINE": {("offset", 4, 4): ("partial", "pervasive"),
                                  ("offset", 9, 4): ("partial", "pervasive"),
                                  ("offset", 10, 6): ("partial", "pervasive")},
-    # The reference-weight total stays pervasive; its ratio kind straddles silent/partial.
-    "COUNT_GRID_BASELINE": {("reference_weight", "rows"): ("silent", "partial")},
-    "LOG_GRID_BASELINE": {("log", "rows"): ("silent", "partial")},
+    "SHIFTED_GRID_BASELINE": {("shifted", "rows"): ("partial", "pervasive")},
+    "COUNT_GRID_BASELINE": {("reference_weight", "cols"): {
+        "total": ("silent", "partial"), "kinds": {"local_offset_run": ("silent", "partial")}}},
+    "LOG_GRID_BASELINE": {("log", "cols"): {
+        "total": ("silent", "partial"), "kinds": {"local_ratio_run": ("silent", "partial")}}},
     "PLANTED_GRID_RATIO_BASELINE": {("rows", 4): ("partial", "pervasive")},
     "PLANTED_LOG_RATIO_BASELINE": {(6,): ("partial", "pervasive")},
 }
@@ -829,15 +876,22 @@ NEAR_GATE = {
 
 def _same(observed, expected, bands):
     """A NEAR_GATE band may cross its recorded edge; bands outside that edge must stay equal.
-    No observed kind may be absent from the frozen verdict."""
+    A kind absent from the frozen verdict needs its own explicitly named edge."""
     if bands is None:
         return observed == expected
 
-    def same_band(now, was):
-        return now == was or (now in bands and was in bands)
+    def same_band(now, was, allowed):
+        return now == was or (now in allowed and was in allowed)
 
-    return (same_band(observed[0], expected[0]) and set(observed[1]) <= set(expected[1])
-            and all(same_band(observed[1].get(kind, "silent"), b) for kind, b in expected[1].items()))
+    if isinstance(bands, dict):
+        kinds = bands["kinds"]
+        return (same_band(observed[0], expected[0], bands["total"])
+                and set(observed[1]) <= set(expected[1]) | set(kinds)
+                and all(same_band(observed[1].get(kind, "silent"), expected[1].get(kind, "silent"),
+                                  kinds.get(kind, ())) for kind in set(expected[1]) | set(kinds)))
+
+    return (same_band(observed[0], expected[0], bands) and set(observed[1]) <= set(expected[1])
+            and all(same_band(observed[1].get(kind, "silent"), b, bands) for kind, b in expected[1].items()))
 
 
 @pytest.mark.parametrize("observed, accepted", [
@@ -850,6 +904,20 @@ def _same(observed, expected, bands):
 def test_kind_edge_does_not_release_the_stable_bands(observed, accepted):
     expected = ("pervasive", {"local_offset_run": "pervasive", "local_ratio_run": "partial"})
     assert _same(observed, expected, ("silent", "partial")) == accepted
+
+
+@pytest.mark.parametrize("observed, accepted", [
+    (("silent", {}), True),
+    (("partial", {"local_ratio_run": "partial"}), True),
+    (("partial", {"local_offset_run": "partial"}), False),
+    (("pervasive", {"local_ratio_run": "pervasive"}), False),
+    (("pervasive", {"local_ratio_run": "partial"}), False),
+    (("partial", {"local_ratio_run": "pervasive"}), False),
+])
+def test_named_kind_edge_can_cross_from_silence(observed, accepted):
+    edge = {"total": ("silent", "partial"),
+            "kinds": {"local_ratio_run": ("silent", "partial")}}
+    assert _same(observed, ("silent", {}), edge) == accepted
 
 
 def _check(table, measure, stratum, what, near_gate=None):
@@ -969,8 +1037,14 @@ def test_off_grid_log_ratios_are_found_as_often_as_recorded(stratum):
            NEAR_GATE.get("PLANTED_LOG_RATIO_BASELINE"))
 
 
+@pytest.mark.parametrize("stratum", PLANTED_SHORT_MAJORITY, ids=str)
+def test_short_majority_stretches_keep_their_recall(stratum):
+    _check(PLANTED_SHORT_MAJORITY_BASELINE, _measure_short_majority, stratum, "short majority recall")
+
+
 def test_every_stratum_the_generators_define_is_frozen():
     """A stratum added to a generator and not to a table would never be checked."""
+    assert set(PLANTED_SHORT_MAJORITY_BASELINE) == set(PLANTED_SHORT_MAJORITY)
     assert set(CURVE_BASELINE) == set(CV._STRATA)
     assert set(COLUMN_BASELINE) == {(f, d) for f in CP.BENIGN for d in CP.SIG_FIGURES}
     assert set(MONOTONE_BASELINE) == set(MONOTONE)
@@ -986,12 +1060,14 @@ def test_every_stratum_the_generators_define_is_frozen():
     assert set(PLANTED_GRID_OFFSET_BASELINE) == set(PLANTED_GRID_OFFSET)
     assert set(PLANTED_GRID_RATIO_BASELINE) == set(PLANTED_GRID_RATIO)
     assert set(PLANTED_LOG_RATIO_BASELINE) == set(PLANTED_LOG_RATIO)
-    assert set(NEAR_GATE) == {"PLANTED_ROWS_BASELINE", "PLANTED_COLUMNS_BASELINE", "COUNT_GRID_BASELINE",
-                              "LOG_GRID_BASELINE", "PLANTED_GRID_RATIO_BASELINE", "PLANTED_LOG_RATIO_BASELINE"}
+    assert set(NEAR_GATE) == {"PLANTED_ROWS_BASELINE", "PLANTED_COLUMNS_BASELINE", "SHIFTED_GRID_BASELINE",
+                              "LOG_GRID_BASELINE", "COUNT_GRID_BASELINE", "PLANTED_GRID_RATIO_BASELINE",
+                              "PLANTED_LOG_RATIO_BASELINE"}
     assert set(NEAR_GATE["PLANTED_ROWS_BASELINE"]) <= set(PLANTED_ROWS_BASELINE)
     assert set(NEAR_GATE["PLANTED_COLUMNS_BASELINE"]) <= set(PLANTED_COLUMNS_BASELINE)
-    assert set(NEAR_GATE["COUNT_GRID_BASELINE"]) <= set(COUNT_GRID_BASELINE)
+    assert set(NEAR_GATE["SHIFTED_GRID_BASELINE"]) <= set(SHIFTED_GRID_BASELINE)
     assert set(NEAR_GATE["LOG_GRID_BASELINE"]) <= set(LOG_GRID_BASELINE)
+    assert set(NEAR_GATE["COUNT_GRID_BASELINE"]) <= set(COUNT_GRID_BASELINE)
     assert set(NEAR_GATE["PLANTED_GRID_RATIO_BASELINE"]) <= set(PLANTED_GRID_RATIO_BASELINE)
     assert set(NEAR_GATE["PLANTED_LOG_RATIO_BASELINE"]) <= set(PLANTED_LOG_RATIO_BASELINE)
     assert set(DECAY_BASELINE) == set(DECAYS)
@@ -1014,7 +1090,7 @@ def test_the_frozen_tables_still_have_teeth():
     assert all(COLUMN_BASELINE[("null_independent", d)][0] == "silent" for d in CP.SIG_FIGURES)
     # Guard regeneration of the off-grid count and expression targets. Check table presence
     # too: an empty table must fail rather than pass an empty all(...).
-    for table in (PLANTED_GRID_RATIO_BASELINE, PLANTED_LOG_RATIO_BASELINE):
+    for table in (PLANTED_GRID_RATIO_BASELINE, PLANTED_LOG_RATIO_BASELINE, PLANTED_SHORT_MAJORITY_BASELINE):
         assert table and all(v[0] != "silent" for v in table.values())
 
 

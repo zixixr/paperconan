@@ -4844,6 +4844,220 @@ def _local_line_usable(values, label=None):
 _LOCAL_RUN_THRESHOLD_RTOL = 1e-9
 
 
+# Fitting needs support beyond the cells determining step and origin.
+_LOCAL_GRID_MIN_FIT = 4
+# A common grid must account for most of the observed line.
+_LOCAL_GRID_FIT_SHARE = 0.75
+# Distinct bins, rather than repeats, establish the grid.
+_LOCAL_GRID_MIN_BINS = 3
+# Step and free origin each consume a determining bin.
+_LOCAL_GRID_PARAMETERS = 2
+# Net description savings must pay for the search and the omitted cells.
+_LOCAL_GRID_MIN_BITS = 20.0
+# Smallest distinct gaps seed the bounded candidate search.
+_LOCAL_GRID_GAPS = 12
+# Small fractions recover steps when adjacent observed bins are missing.
+_LOCAL_GRID_DIVISORS = 16
+# Separated origin seeds permit a minority of off-grid cells.
+_LOCAL_GRID_ORIGINS = 6
+# Bound the training arrays used for candidate seeding and refits.
+_LOCAL_GRID_MAX_TRAIN = 512
+# Rounded variants recover steps perturbed by printed rounding.
+_LOCAL_GRID_FIGURES = (1, 2, 4, 6, 8)
+# Rational variants recover count denominators without unbounded approximation.
+_LOCAL_GRID_MAX_DENOMINATOR = 10000
+# A rational seed must remain near the gap-derived candidate.
+_LOCAL_GRID_RATIONAL_RTOL = 0.02
+# Restrict rational-seed construction while retaining rounded gap seeds outside this range.
+_LOCAL_GRID_RATIONAL_RANGE = (1e-6, 1e6)
+# Search for steps appreciably above the typical printed quantum.
+_LOCAL_GRID_MIN_Q_RATIO = 2.0
+# Refit iterations correct the gap seed without an open-ended optimiser.
+_LOCAL_GRID_REFITS = 3
+# This is arithmetic slack, in machine epsilons, separate from printed uncertainty.
+_LOCAL_GRID_SLACK = 8.0
+# Long-line seeds allow accumulated rounding uncertainty before strict refitting.
+_LOCAL_GRID_LONG_LINE = 32
+# Accumulated uncertainty is used only for seeds far above the printed step.
+_LOCAL_GRID_SEED_Q_RATIO = 100.0
+# Two rounded determining cells can perturb a candidate step in opposite directions.
+_LOCAL_GRID_SEED_DRIFT = 2.0
+# Batch candidates to bound temporary candidate-by-cell arrays.
+_LOCAL_GRID_BATCH = 32
+# Cross-line preparation cannot consume the own-line search allowance.
+_LOCAL_GRID_MAX_CROSS_SEARCHES = 128
+# Bound per-group own-line searches and their retained masks and models.
+_LOCAL_GRID_MAX_OWN_SEARCHES = 256
+
+
+def _local_lattice_gate(x, q, step, origin, search):
+    """Check fixed parameters, including the original search charge; no refit."""
+    n = len(x)
+    if n < _LOCAL_GRID_MIN_FIT:
+        return None
+    with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+        bins = np.rint((x - origin) / step)
+        fit = np.abs(x - (origin + bins * step)) <= (
+            q / 2 + _LOCAL_GRID_SLACK * np.finfo(float).eps * np.maximum(1, np.abs(x)))
+    fit_n = int(fit.sum())
+    if fit_n < max(_LOCAL_GRID_MIN_FIT, math.ceil(_LOCAL_GRID_FIT_SHARE * n)):
+        return None
+    bin_quantums = {}
+    for zi, qi in zip(bins[fit], q[fit]):
+        bin_quantums[float(zi)] = max(bin_quantums.get(float(zi), 0.0), float(qi))
+    if len(bin_quantums) < _LOCAL_GRID_MIN_BINS:
+        return None
+    bin_q = np.fromiter(bin_quantums.values(), dtype=float)
+    gains = np.maximum(0.0, np.log2(step / bin_q))
+    # Partition instead of sorting: fixed-parameter holdout remains linear in line length.
+    gains = np.partition(gains, -_LOCAL_GRID_PARAMETERS)
+    raw = float(gains[:-_LOCAL_GRID_PARAMETERS].sum())
+    mis = n - fit_n
+    mask_penalty = (math.lgamma(n + 1) - math.lgamma(mis + 1) - math.lgamma(n - mis + 1)) / math.log(2)
+    if raw - search - mask_penalty < _LOCAL_GRID_MIN_BITS:
+        return None
+    return fit
+
+
+def _local_lattice(values, quantum, log=False):
+    """Bounded free-origin grid search. L2 uses log2(abs(v)) and excludes zero."""
+    values, quantum = np.asarray(values, float), np.asarray(quantum, float)
+    valid = np.isfinite(values) & np.isfinite(quantum) & (quantum > 0)
+    if log:
+        valid &= values != 0
+    ix = np.flatnonzero(valid)
+    if len(ix) < _LOCAL_GRID_MIN_FIT:
+        return None
+    x, q = values[ix].copy(), quantum[ix].copy()
+    if log:
+        q /= np.abs(x) * math.log(2)
+        x = np.log2(np.abs(x))
+    if not np.all(np.isfinite(x) & np.isfinite(q) & (q > 0)):
+        return None
+    sample = np.linspace(0, len(x) - 1, min(_LOCAL_GRID_MAX_TRAIN, len(x)), dtype=int)
+    tx, tq = x[sample], q[sample]
+    unique = np.unique(tx)
+    if len(unique) < _LOCAL_GRID_MIN_BINS:
+        return None
+    gaps = np.diff(unique)
+    candidates = set()
+    for gap in gaps[np.argsort(gaps, kind='stable')[:_LOCAL_GRID_GAPS]]:
+        for divisor in range(1, _LOCAL_GRID_DIVISORS + 1):
+            g = float(gap / divisor)
+            if not math.isfinite(g) or g <= 0:
+                continue
+            candidates.add(g)
+            candidates.update(float(f'{g:.{figures}g}') for figures in _LOCAL_GRID_FIGURES)
+            if _LOCAL_GRID_RATIONAL_RANGE[0] < g < _LOCAL_GRID_RATIONAL_RANGE[1]:
+                rational = float(Fraction(g).limit_denominator(_LOCAL_GRID_MAX_DENOMINATOR))
+                if rational > 0 and abs(rational - g) < _LOCAL_GRID_RATIONAL_RTOL * g:
+                    candidates.add(rational)
+    median_q = float(np.median(tq))
+    candidates = sorted((g for g in candidates if _LOCAL_GRID_MIN_Q_RATIO * median_q <= g <= np.ptp(tx)), reverse=True)
+    origins = np.unique(np.linspace(0, len(tx) - 1, min(_LOCAL_GRID_ORIGINS, len(tx)), dtype=int))
+    search = math.log2(max(1, len(candidates) * len(origins)))
+    slack = _LOCAL_GRID_SLACK * np.finfo(float).eps * np.maximum(1, np.abs(tx))
+    needed = max(_LOCAL_GRID_MIN_FIT, math.ceil(_LOCAL_GRID_FIT_SHARE * len(tx)))
+    for start in range(0, len(candidates), _LOCAL_GRID_BATCH):
+        gs = np.repeat(candidates[start:start + _LOCAL_GRID_BATCH], len(origins))
+        os = np.tile(tx[origins], len(gs) // len(origins))
+        oq = np.tile(tq[origins], len(gs) // len(origins))
+        with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+            z = np.rint((tx[None, :] - os[:, None]) / gs[:, None])
+            tol = .5 * (tq[None, :] + oq[:, None])
+            if len(tx) >= _LOCAL_GRID_LONG_LINE:
+                tol = tol + np.where(gs[:, None] >= _LOCAL_GRID_SEED_Q_RATIO * median_q,
+                                     _LOCAL_GRID_SEED_DRIFT * np.abs(z) * median_q, 0)
+            fits = np.abs(tx[None, :] - (os[:, None] + z * gs[:, None])) <= tol + slack
+        selected = np.flatnonzero(fits.sum(axis=1) >= needed)
+        if not len(selected):
+            continue
+        gs, os, z, fits = gs[selected].copy(), os[selected].copy(), z[selected].copy(), fits[selected].copy()
+        active = np.ones(len(selected), dtype=bool)
+        for _ in range(_LOCAL_GRID_REFITS):
+            gs, os, z, fits = gs[active], os[active], z[active], fits[active]
+            active = np.ones(len(gs), dtype=bool)
+            masked_q = np.where(fits, tq, np.inf)
+            weights = (masked_q.min(axis=1)[:, None] / masked_q) ** 2
+            weight_sum = weights.sum(axis=1)
+            zm = (weights * z).sum(axis=1) / weight_sum
+            xm = (weights * tx).sum(axis=1) / weight_sum
+            den = (weights * (z - zm[:, None]) ** 2).sum(axis=1)
+            good = active & (den > 0)
+            if not np.any(good):
+                active[:] = False
+                break
+            updated = np.zeros(len(gs))
+            updated[good] = ((weights * (z - zm[:, None]) * (tx - xm[:, None])).sum(axis=1)[good]
+                             / den[good])
+            active = good & (updated > 0)
+            gs = np.where(active, updated, gs)
+            os = np.where(active, xm - gs * zm, os)
+            z = np.rint((tx - os[:, None]) / gs[:, None])
+            fits = np.abs(tx - (os[:, None] + z * gs[:, None])) <= .5 * tq + slack
+            active &= fits.sum(axis=1) >= _LOCAL_GRID_MIN_FIT
+            if not np.any(active):
+                break
+        for ci in np.flatnonzero(active & (fits.sum(axis=1) >= needed)):
+            g, origin = float(gs[ci]), float(os[ci])
+            fullfit = _local_lattice_gate(x, q, g, origin, search)
+            if fullfit is None:
+                continue
+            steps = np.zeros(len(values))
+            steps[ix[fullfit]] = (np.abs(values[ix[fullfit]]) * math.log(2) * g if log else g)
+            return dict(step=g, origin=origin, search=search, ix=ix, x=x, q=q,
+                        steps=steps, log=log)
+    return None
+
+
+def _local_lattice_outside(values, quantum, keep, log=False):
+    """Search outside the group, then project fixed parameters onto the compared line."""
+    values, quantum = np.asarray(values, float), np.asarray(quantum, float)
+    model = _local_lattice(np.where(keep, values, np.nan), quantum, log=log)
+    if model is None:
+        return None
+    valid = np.isfinite(values) & np.isfinite(quantum) & (quantum > 0)
+    if log:
+        valid &= values != 0
+    ix = np.flatnonzero(valid)
+    x, q = values[ix], quantum[ix]
+    if log:
+        q = q / (np.abs(x) * math.log(2))
+        x = np.log2(np.abs(x))
+    bins = np.rint((x - model['origin']) / model['step'])
+    fit = np.abs(x - (model['origin'] + bins * model['step'])) <= (
+        q / 2 + _LOCAL_GRID_SLACK * np.finfo(float).eps * np.maximum(1, np.abs(x)))
+    steps = np.zeros(len(values))
+    steps[ix[fit]] = (np.abs(values[ix[fit]]) * math.log(2) * model['step']
+                     if log else model['step'])
+    return {**model, 'steps': steps}
+
+
+def _local_grid_quantums(a, b, qa, qb, group, relation, models=None, cross=None):
+    """Scoring steps; matching, identity, edge and departures keep printed steps."""
+    qa, qb = np.asarray(qa, float), np.asarray(qb, float)
+    compared = np.isfinite(a) & np.isfinite(b) & np.isfinite(qa) & np.isfinite(qb)
+    if models is None:
+        keep = compared.copy()
+        keep[group['positions']] = False
+        models = tuple(tuple(_local_lattice_outside(v, q, keep, log=log)
+                             if not log or relation == 'ratio' else None for log in (False, True))
+                       for v, q in ((a, qa), (b, qb)))
+    coarse = [np.zeros(len(a)), np.zeros(len(b))]
+    for side, choices in enumerate(models):
+        for log, model in zip((False, True), choices):
+            if log and relation != 'ratio':
+                continue
+            if model is not None:
+                coarse[side] = np.maximum(coarse[side], model['steps'])
+    if cross is not None:
+        ca, cb = cross(group)
+        coarse = [np.maximum(coarse[0], ca), np.maximum(coarse[1], cb)]
+    both = compared & (coarse[0] > 0) & (coarse[1] > 0)
+    return (np.where(both, np.maximum(qa, coarse[0]), qa),
+            np.where(both, np.maximum(qb, coarse[1]), qb))
+
+
 def _local_group_bits(a_line, b_line, q_a, q_b, group, n_tests):
     """A group's prediction bits: each side scored as the target, keeping the lower, since
     neither side is privileged when both were rounded. Only informative cells are scored.
@@ -4866,7 +5080,7 @@ def _local_group_bits(a_line, b_line, q_a, q_b, group, n_tests):
     return min(side(b_line, q_b), side(a_line, q_a))
 
 
-def _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget=None):
+def _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget=None, grid_score=None):
     """The highest-scoring group on one pair of lines that passes the design's pairwise tests
     (section 4; which lines take part, and which pairs are already reported, are the
     caller's), as (relation, group, bits, departure), or None. Highest by bits; a tie keeps
@@ -4879,6 +5093,7 @@ def _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget=None):
     and when it cannot, the pair is abandoned: None, with budget[0] below zero."""
     rtol = _LOCAL_RUN_THRESHOLD_RTOL
     best = None
+    grid_scores = {}
     for relation, interval in (("ratio", _symmetric_ratio_interval),
                                ("offset", _symmetric_offset_interval)):
         spans = [interval(a, b, x, y) for a, b, x, y in zip(a_line, b_line, q_a, q_b)]
@@ -4911,6 +5126,7 @@ def _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget=None):
             if (_identity_steps(spans, inf, (lo + hi) / 2.0, relation)
                     < _LOCAL_RUN_MIN_IDENTITY_STEPS * (1.0 - rtol)):
                 continue
+            # Reject cheap printed-score misses before asking for grid support.
             bits = _local_group_bits(a_line, b_line, q_a, q_b, g, n_tests)
             if bits < _LOCAL_RUN_MIN_BITS * (1.0 - rtol):
                 continue
@@ -4919,6 +5135,16 @@ def _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget=None):
                 continue
             if any(e < _LOCAL_RUN_MIN_EDGE_STEPS * (1.0 - rtol)
                    for e in _edge_steps(a_line, b_line, q_a, q_b, g, spans, relation)):
+                continue
+            if grid_score is None:
+                key = relation, tuple(g['positions'])
+                if key not in grid_scores:
+                    grid_scores[key] = _local_grid_quantums(a_line, b_line, q_a, q_b, g, relation)
+                score_a, score_b = grid_scores[key]
+            else:
+                score_a, score_b = grid_score(g, relation)
+            bits = _local_group_bits(a_line, b_line, score_a, score_b, g, n_tests)
+            if bits < _LOCAL_RUN_MIN_BITS * (1.0 - rtol):
                 continue
             if best is None or bits > best[0]:
                 best = (bits, relation, g, bits, departure)
@@ -5004,6 +5230,47 @@ def detect_local_pair_runs(sheet, r0, r1, c0, c1, header, already=frozenset(),
     """
     findings = []
     budget = [_LOCAL_RUN_BUDGET]
+    lattice_cache, own_cache, cross_lines = {}, {}, {}
+    grid_limited = False
+
+    def grid_limit(which):
+        nonlocal grid_limited
+        if not grid_limited:
+            grid_limited = True
+            print(f"[paperconan] detect_local_pair_runs: {which} grid search cap reached on a "
+                  f"{r1 - r0}x{c1 - c0} block — unsupported cells keep printed scoring", file=sys.stderr)
+
+    def lattice_line(orientation, index, excluded, log=False):
+        key = orientation, index, log, tuple(excluded)
+        if key not in lattice_cache:
+            if len(lattice_cache) >= _LOCAL_GRID_MAX_CROSS_SEARCHES:
+                grid_limit('cross-line')
+                return None
+            line_key = orientation, index
+            if line_key not in cross_lines:
+                if orientation == 'cols':
+                    line = sheet.numeric[r0:r1, index].astype(float)
+                    pieces = [(p0-r0, p1-r0) for p0, p1, q0, q1 in panels if q0 <= index < q1]
+                else:
+                    line = sheet.numeric[index, c0:c1].astype(float)
+                    pieces = [(q0-c0, q1-c0) for p0, p1, q0, q1 in panels if p0 <= index < p1]
+                q = _panelled_line_quantums(line, pieces)
+                cross_lines[line_key] = line, q
+            line, q = cross_lines[line_key]
+            keep = np.isfinite(line)
+            keep[list(excluded)] = False
+            lattice_cache[key] = _local_lattice_outside(line, q, keep, log=log)
+        return lattice_cache[key]
+
+    def own_lattice(orientation, index, line, q, keep, compared, log):
+        # The retained mask includes panel blanking, paired missing cells and group exclusion.
+        key = orientation, index, log, np.packbits(keep).tobytes(), np.packbits(compared).tobytes()
+        if key not in own_cache:
+            if len(own_cache) >= _LOCAL_GRID_MAX_OWN_SEARCHES:
+                grid_limit('own-line')
+                return None
+            own_cache[key] = _local_lattice_outside(line, q, keep, log)
+        return own_cache[key]
 
     def exhausted():
         print(f"[paperconan] detect_local_pair_runs: budget exhausted on a "
@@ -5052,8 +5319,8 @@ def detect_local_pair_runs(sheet, r0, r1, c0, c1, header, already=frozenset(),
                     for s0, s1 in covered:
                         keep[max(0, s0 - first):max(0, s1 - first)] = False
                     a_line, b_line = np.where(keep, a_line, np.nan), np.where(keep, b_line, np.nan)
-                    q_a = [q if k else math.nan for q, k in zip(q_a, keep)]
-                    q_b = [q if k else math.nan for q, k in zip(q_b, keep)]
+                    q_a = np.where(keep, q_a, np.nan)
+                    q_b = np.where(keep, q_b, np.nan)
                     label = labels.get if orientation == "rows" else (lambda _i: None)
                     if not (_local_line_usable(a_line, label(ia)) and _local_line_usable(b_line, label(ib))):
                         continue
@@ -5064,7 +5331,37 @@ def detect_local_pair_runs(sheet, r0, r1, c0, c1, header, already=frozenset(),
                 budget[0] -= length              # the scan; the call pays for its runs
                 if budget[0] < 0:
                     return exhausted()
-                hit = _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget)
+                def grid_score(group, relation):
+                    keep = (np.isfinite(a_line) & np.isfinite(b_line)
+                            & np.isfinite(q_a) & np.isfinite(q_b))
+                    compared = keep.copy()
+                    keep[group['positions']] = False
+                    models = tuple(tuple(own_lattice(orientation, i, v, q, keep, compared, log)
+                                         if not log or relation == 'ratio'
+                                         else None for log in (False, True))
+                                   for i, v, q in ((ia, a_line, q_a), (ib, b_line, q_b)))
+
+                    def cross(group):
+                        ca, cb = np.zeros(length), np.zeros(length)
+                        cross_orientation = 'rows' if orientation == 'cols' else 'cols'
+                        cross_first = c0 if orientation == 'cols' else r0
+                        cross_length = c1 - c0 if orientation == 'cols' else r1 - r0
+                        if cross_length < _LOCAL_GRID_MIN_FIT + 2:
+                            return ca, cb  # cannot establish a grid after leaving out the pair
+                        pair_positions = [ia-cross_first, ib-cross_first]
+                        for pos in group['informative']:
+                            if not (math.isfinite(a_line[pos]) and math.isfinite(b_line[pos])):
+                                continue
+                            model = lattice_line(cross_orientation, first+pos, pair_positions)
+                            if model is None:
+                                continue
+                            ca[pos], cb[pos] = model['steps'][pair_positions]
+                        return ca, cb
+
+                    return _local_grid_quantums(a_line, b_line, q_a, q_b, group, relation,
+                                                models=models, cross=cross)
+
+                hit = _best_local_group(a_line, b_line, q_a, q_b, n_tests, budget, grid_score=grid_score)
                 if budget[0] < 0:                # abandoned part-way
                     return exhausted()
                 if hit is not None:
