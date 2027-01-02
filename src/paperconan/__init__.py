@@ -12,7 +12,7 @@ from importlib import import_module
 from ._finding_groups import BLOCK_FINDING_GROUPS
 from .schema import PaperconanInputError
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 _EXPORTS = {
     "scan_dir": ("._audit", "scan_dir"),
